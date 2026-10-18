@@ -28,6 +28,7 @@ export interface AuthTokens {
 export interface UserProfile {
   id?: string | number;
   email: string;
+  role?: 'admin' | 'user' | string;
   username?: string;
   full_name?: string;
   is_active?: boolean;
@@ -66,6 +67,7 @@ export interface SensorHistoryQuery {
   start_time: number; // Unix timestamp in seconds
   end_time: number;   // Unix timestamp in seconds
   interval: HistoryInterval;
+  device_id?: string;
 }
 
 /**
@@ -118,6 +120,7 @@ export type CommandDispatchStatus =
   | 'confirmed'
   | 'error_401'
   | 'error_404'
+  | 'error_409'
   | 'error_503'
   | 'error_network';
 

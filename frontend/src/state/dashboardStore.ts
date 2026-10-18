@@ -202,6 +202,12 @@ export class DashboardStore {
   }
 
   public setActiveTab(tab: ActiveTab): void {
+    if (this.state.mode === 'live' && tab === 'history' && this.state.user?.role !== 'admin') {
+      this.patchState({
+        dashboardError: 'Chỉ tài khoản admin được xem lịch sử cảm biến.',
+      });
+      return;
+    }
     this.patchState({ activeTab: tab });
     if (tab === 'history' && this.state.historyPoints.length === 0 && !this.state.historyLoading) {
       void this.loadSensorHistory();
@@ -513,6 +519,33 @@ export class DashboardStore {
     const targetName = target === 'fan' ? 'Quạt' : 'Đèn';
     const actionName = action === 'turn_on' ? 'BẬT' : 'TẮT';
 
+    const device = this.state.devices.find((item) => item.id === deviceId);
+    const currentState = this.state.controlStates[cKey];
+
+    // The backend also enforces this rule. Keeping it here prevents a stale
+    // dashboard from dispatching a command while a device is known offline.
+    if (this.state.mode === 'live' && device && !device.is_online) {
+      const offlineState: TargetControlState = {
+        device_id: deviceId,
+        target,
+        desiredAction: action,
+        dispatchStatus: 'error_409',
+        httpStatus: 409,
+        statusMessage:
+          'Thiết bị đang offline; lệnh chưa được gửi để tránh thực thi muộn khi thiết bị kết nối lại.',
+        lastCommandSentAt: null,
+        confirmedHardwareState: currentState?.confirmedHardwareState || 'unknown',
+      };
+      this.patchState({
+        controlStates: { ...this.state.controlStates, [cKey]: offlineState },
+      });
+      return offlineState;
+    }
+
+    if (currentState?.dispatchStatus === 'sending' || currentState?.dispatchStatus === 'queued_202') {
+      return currentState;
+    }
+
     const sendingState: TargetControlState = {
       device_id: deviceId,
       target,
@@ -623,6 +656,10 @@ export class DashboardStore {
         } else if (err.status === 404) {
           dispatchStatus = 'error_404';
           statusMessage = `Lỗi 404: Thiết bị "${deviceId}" chưa có trong DB backend.`;
+        } else if (err.status === 409) {
+          dispatchStatus = 'error_409';
+          statusMessage =
+            'Thiết bị đang offline; backend không gửi lệnh để tránh thực thi muộn khi thiết bị kết nối lại.';
         } else if (err.status === 503) {
           dispatchStatus = 'error_503';
           statusMessage =
@@ -693,6 +730,7 @@ export class DashboardStore {
         start_time: startUnix,
         end_time: endUnix,
         interval: nextFilter.interval,
+        device_id: this.state.selectedDeviceId === 'all' ? undefined : this.state.selectedDeviceId,
       });
       this.patchState({
         historyPoints: points,

@@ -327,6 +327,7 @@ export class SmartHomeDashboardApp {
   private renderDashboardView(state: DashboardState): void {
     const config = getAppConfig();
     const isSim = state.mode === 'simulation';
+    const canViewHistory = isSim || state.user?.role === 'admin';
     const onlineCount = state.devices.filter((d) => d.is_online).length;
     const totalDevices = state.devices.length;
     const onlinePercent = totalDevices > 0 ? Math.round((onlineCount / totalDevices) * 100) : 0;
@@ -393,6 +394,7 @@ export class SmartHomeDashboardApp {
               type="button"
               class="nav-pill-btn ${state.activeTab === 'history' ? 'active' : ''}"
               data-tab="history"
+              ${canViewHistory ? '' : 'disabled title="Chỉ admin được xem lịch sử cảm biến"'}
             >
               Lịch sử đo
             </button>
@@ -1067,6 +1069,8 @@ export class SmartHomeDashboardApp {
         : '<span class="status-pill muted">Sẵn sàng</span>';
 
     const isSending = ctrl.dispatchStatus === 'sending';
+    const commandPending = isSending || ctrl.dispatchStatus === 'queued_202';
+    const controlsDisabled = commandPending || !dev.is_online;
     const hasError = ctrl.dispatchStatus.startsWith('error');
 
     return `
@@ -1113,7 +1117,7 @@ export class SmartHomeDashboardApp {
               data-control-device="${escapeHtml(dev.id)}"
               data-control-target="${escapeHtml(target)}"
               data-control-action="turn_on"
-              ${isSending ? 'disabled' : ''}
+              ${controlsDisabled ? 'disabled' : ''}
             >
               Bật (turn_on)
             </button>
@@ -1123,12 +1127,12 @@ export class SmartHomeDashboardApp {
               data-control-device="${escapeHtml(dev.id)}"
               data-control-target="${escapeHtml(target)}"
               data-control-action="turn_off"
-              ${isSending ? 'disabled' : ''}
+              ${controlsDisabled ? 'disabled' : ''}
             >
               Tắt (turn_off)
             </button>
             ${
-              hasError && ctrl.desiredAction
+              hasError && ctrl.desiredAction && dev.is_online
                 ? `<button
                      type="button"
                      class="btn-pill primary"

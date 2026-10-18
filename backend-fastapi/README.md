@@ -76,6 +76,26 @@ the `username` field and the password in the `password` field. WebSocket
 clients connect to `/ws/telemetry` and authenticate using the `bearer`
 subprotocol followed by the access token. Do not put the token in the URL.
 
+## Family roles and account administration
+
+This deployment is for one household: every authenticated `user` and `admin`
+can view live devices and send fan/light commands. Sensor history is restricted
+to `admin`; `GET /api/v1/sensors/history` returns HTTP 403 for other accounts.
+Only admins can create/list/update users and acknowledge alerts.
+
+`POST /api/v1/auth/change-password` accepts JSON with `current_password` and
+`new_password` (at least 8 characters) and returns a fresh token pair. It
+invalidates the account's earlier access and refresh tokens. Admins update a
+role or account status with `PATCH /api/v1/users/{user_id}`, for example
+`{"is_active": false}` or `{"role": "admin"}`. The final active admin cannot
+be demoted or disabled. `POST /api/v1/alerts/{alert_id}/acknowledge` marks an
+alert as read; it does not resolve the physical condition.
+
+Users' emails are exact, case-sensitive account identifiers: no trimming or
+lowercasing occurs at login or account creation. A deployment of this version
+adds `users.token_version`; tokens issued before this update have no version
+claim and users must sign in once again.
+
 `Base.metadata.create_all()` creates missing tables at API startup. Startup
 also ensures the `sensor_readings.id` sequence and the
 `(time, device_id, sensor_type)` unique index used to deduplicate QoS 1

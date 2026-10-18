@@ -256,6 +256,22 @@ export class SmartHomeApiClient {
           detail
         );
       }
+      if (response.status === 403) {
+        throw new ApiError(
+          detail || 'Tài khoản này không có quyền thực hiện thao tác đó.',
+          403,
+          'FORBIDDEN',
+          detail
+        );
+      }
+      if (response.status === 409) {
+        throw new ApiError(
+          detail || 'Thiết bị hiện đang offline; lệnh chưa được gửi.',
+          409,
+          'DEVICE_OFFLINE',
+          detail
+        );
+      }
       if (response.status === 503) {
         throw new ApiError(
           detail || 'Dịch vụ MQTT phía backend hiện chưa kết nối (503). Vui lòng thử lại sau.',
@@ -318,6 +334,9 @@ export class SmartHomeApiClient {
       end_time: String(Math.floor(query.end_time)),
       interval: query.interval || 'raw',
     });
+    if (query.device_id) {
+      params.set('device_id', query.device_id);
+    }
     const { data } = await this.requestWithAuth<SensorReading[]>(
       `/api/v1/sensors/history?${params.toString()}`,
       { method: 'GET' }

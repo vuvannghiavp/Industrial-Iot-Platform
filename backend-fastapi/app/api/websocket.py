@@ -1,6 +1,8 @@
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, status
 
+from app.core.database import SessionLocal
 from app.core.security import decode_token
+from app.models import User
 
 router = APIRouter(tags=["realtime"])
 
@@ -18,7 +20,11 @@ async def telemetry_websocket(websocket: WebSocket) -> None:
     ]
     token = offered_protocols[1] if len(offered_protocols) == 2 and offered_protocols[0] == "bearer" else ""
     try:
-        decode_token(token)
+        payload = decode_token(token)
+        with SessionLocal() as db:
+            user = db.get(User, int(payload["sub"]))
+            if user is None or not user.is_active or payload.get("tv") != user.token_version:
+                raise ValueError("Inactive or unknown user")
     except Exception:
         await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
         return

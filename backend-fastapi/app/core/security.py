@@ -17,12 +17,12 @@ def verify_password(password: str, encoded_password: str) -> bool:
     return password_hash.verify(password, encoded_password)
 
 
-def create_token(subject: str, role: str, token_type: str) -> str:
+def create_token(subject: str, role: str, token_type: str, token_version: int) -> str:
     settings = get_settings()
     lifespan = timedelta(minutes=settings.access_token_minutes) if token_type == "access" else timedelta(days=settings.refresh_token_days)
     now = datetime.now(UTC)
     return jwt.encode(
-        {"sub": subject, "role": role, "type": token_type, "iat": now, "exp": now + lifespan},
+        {"sub": subject, "role": role, "type": token_type, "tv": token_version, "iat": now, "exp": now + lifespan},
         settings.jwt_secret,
         algorithm=settings.jwt_algorithm,
     )

@@ -30,7 +30,9 @@ class WebSocketManager:
 
     async def broadcast(self, event: dict) -> None:
         disconnected: list[WebSocket] = []
-        for connection in self.connections:
+        # A send may yield to the event loop, where a disconnected socket can
+        # be removed. Iterate over a snapshot to avoid mutating the set mid-loop.
+        for connection in tuple(self.connections):
             try:
                 await connection.send_json(event)
             except Exception:
@@ -64,6 +66,9 @@ def initialize_database() -> None:
         connection.execute(text(
             "ALTER TABLE devices ADD COLUMN IF NOT EXISTS light_state BOOLEAN"
         ))
+        connection.execute(text(
+            "ALTER TABLE users ADD COLUMN IF NOT EXISTS token_version INTEGER NOT NULL DEFAULT 0"
+        ))
     # This becomes a no-op when TimescaleDB is unavailable, so local SQL tests
     # can still use the regular PostgreSQL schema.
     try:
@@ -75,8 +80,8 @@ def initialize_database() -> None:
     settings = get_settings()
     if settings.bootstrap_admin_email and settings.bootstrap_admin_password:
         with SessionLocal() as db:
-            if not db.query(User).filter(User.email == settings.bootstrap_admin_email.lower()).first():
-                db.add(User(email=settings.bootstrap_admin_email.lower(), password_hash=hash_password(settings.bootstrap_admin_password), role="admin"))
+            if not db.query(User).filter(User.email == settings.bootstrap_admin_email).first():
+                db.add(User(email=settings.bootstrap_admin_email, password_hash=hash_password(settings.bootstrap_admin_password), role="admin"))
                 db.commit()
 
 
