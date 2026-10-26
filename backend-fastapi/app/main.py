@@ -1,20 +1,38 @@
+"""
+FastAPI application factory.
+
+Enterprise structure:
+- Lifespan: DB init, WebSocket manager, MQTT service, device offline monitor
+- Middleware: CORS, Request-ID
+- Exception handlers: HTTPException, generic 500
+- Routers: v1 REST (auth, users, devices) + WebSocket
+"""
+
 import asyncio
 import logging
+import uuid
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 
-from fastapi import FastAPI, WebSocket
+from fastapi import FastAPI, HTTPException, Request, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from sqlalchemy import text, update
 
-from app.api import auth, devices, users, websocket
+from app.api.deps import get_current_user  # noqa: F401  (ensures deps load)
+from app.api.v1.api import api_router
+from app.api import websocket as ws_router
 from app.core.config import get_settings
-from app.core.database import Base, SessionLocal, engine
+from app.core.database import Base, SessionLocal, engine, create_tables
 from app.core.security import hash_password
 from app.models import Device, User
 from app.mqtt import MqttService
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+logger = logging.getLogger(__name__)
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s %(name)s %(message)s",
+)
 
 
 class WebSocketManager:
@@ -30,8 +48,6 @@ class WebSocketManager:
 
     async def broadcast(self, event: dict) -> None:
         disconnected: list[WebSocket] = []
-        # A send may yield to the event loop, where a disconnected socket can
-        # be removed. Iterate over a snapshot to avoid mutating the set mid-loop.
         for connection in tuple(self.connections):
             try:
                 await connection.send_json(event)
@@ -42,7 +58,8 @@ class WebSocketManager:
 
 
 def initialize_database() -> None:
-    Base.metadata.create_all(bind=engine)
+    """Initialize DB schema. In production this is handled by Alembic migrations."""
+    create_tables()
     with engine.begin() as connection:
         connection.execute(text("CREATE SEQUENCE IF NOT EXISTS sensor_readings_id_seq"))
         connection.execute(text("ALTER SEQUENCE sensor_readings_id_seq OWNED BY sensor_readings.id"))
@@ -69,19 +86,26 @@ def initialize_database() -> None:
         connection.execute(text(
             "ALTER TABLE users ADD COLUMN IF NOT EXISTS token_version INTEGER NOT NULL DEFAULT 0"
         ))
-    # This becomes a no-op when TimescaleDB is unavailable, so local SQL tests
-    # can still use the regular PostgreSQL schema.
     try:
         with engine.begin() as connection:
             connection.execute(text("CREATE EXTENSION IF NOT EXISTS timescaledb"))
-            connection.execute(text("SELECT create_hypertable('sensor_readings', by_range('time'), if_not_exists => TRUE)"))
+            connection.execute(text(
+                "SELECT create_hypertable('sensor_readings', by_range('time'), if_not_exists => TRUE)"
+            ))
     except Exception:
-        logging.getLogger(__name__).warning("Timescale hypertable initialization skipped", exc_info=True)
+        logger.warning("Timescale hypertable initialization skipped", exc_info=True)
+
     settings = get_settings()
     if settings.bootstrap_admin_email and settings.bootstrap_admin_password:
         with SessionLocal() as db:
             if not db.query(User).filter(User.email == settings.bootstrap_admin_email).first():
-                db.add(User(email=settings.bootstrap_admin_email, password_hash=hash_password(settings.bootstrap_admin_password), role="admin"))
+                db.add(
+                    User(
+                        email=settings.bootstrap_admin_email,
+                        password_hash=hash_password(settings.bootstrap_admin_password),
+                        role="admin",
+                    )
+                )
                 db.commit()
 
 
@@ -95,11 +119,7 @@ def mark_stale_devices_offline(timeout_seconds: int) -> list[dict[str, object]]:
             Device.last_seen_at < cutoff,
         )
         .values(is_online=False)
-        .returning(
-            Device.id,
-            Device.is_online,
-            Device.last_seen_at,
-        )
+        .returning(Device.id, Device.is_online, Device.last_seen_at)
     )
     with SessionLocal() as db:
         devices = [dict(row) for row in db.execute(statement).mappings()]
@@ -119,16 +139,24 @@ async def monitor_device_status(app: FastAPI) -> None:
     while True:
         try:
             stale_devices = await asyncio.to_thread(
-                mark_stale_devices_offline,
-                settings.device_offline_timeout_seconds,
+                mark_stale_devices_offline, settings.device_offline_timeout_seconds
             )
             for device in stale_devices:
                 await app.state.websocket_manager.broadcast(
                     {"event": "device_status", "data": device}
                 )
         except Exception:
-            logging.getLogger(__name__).exception("Device offline check failed")
+            logger.exception("Device offline check failed")
         await asyncio.sleep(5)
+
+
+async def add_request_id(request: Request, call_next):
+    """Middleware: add a unique X-Request-ID to every request and response."""
+    request_id = request.headers.get("X-Request-ID", str(uuid.uuid4()))
+    request.state.request_id = request_id
+    response = await call_next(request)
+    response.headers["X-Request-ID"] = request_id
+    return response
 
 
 @asynccontextmanager
@@ -149,22 +177,49 @@ async def lifespan(app: FastAPI):
         app.state.mqtt.stop()
 
 
-app = FastAPI(title="Smart Home API", version="1.0.0", lifespan=lifespan)
+app = FastAPI(
+    title=get_settings().app_name,
+    version=get_settings().version,
+    debug=get_settings().debug,
+    lifespan=lifespan,
+)
+
+# --- Middleware ---
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
-        origin.strip()
-        for origin in get_settings().cors_origins.split(",")
-        if origin.strip()
+        origin.strip() for origin in get_settings().cors_origins.split(",") if origin.strip()
     ],
     allow_credentials=False,
-    allow_methods=["GET", "POST", "OPTIONS"],
-    allow_headers=["Accept", "Authorization", "Content-Type"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Accept", "Authorization", "Content-Type", "X-Request-ID"],
 )
-app.include_router(auth.router, prefix="/api/v1")
-app.include_router(users.router, prefix="/api/v1")
-app.include_router(devices.router, prefix="/api/v1")
-app.include_router(websocket.router)
+app.add_middleware(add_request_id)
+
+# --- Exception handlers ---
+@app.exception_handler(HTTPException)
+async def http_exception_handler(request: Request, exc: HTTPException):
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={"detail": exc.detail, "request_id": getattr(request.state, "request_id", None)},
+    )
+
+
+@app.exception_handler(Exception)
+async def unhandled_exception_handler(request: Request, exc: Exception):
+    logger.exception("Unhandled error: %s", exc)
+    return JSONResponse(
+        status_code=500,
+        content={
+            "detail": "Internal server error",
+            "request_id": getattr(request.state, "request_id", None),
+        },
+    )
+
+
+# --- Routers ---
+app.include_router(api_router, prefix="/api/v1")
+app.include_router(ws_router.router)
 
 
 @app.get("/health", tags=["operations"])

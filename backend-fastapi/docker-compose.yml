@@ -1,34 +1,43 @@
-services:
-  api:
-    build: .
-    env_file: .env
-    environment:
-      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in backend-fastapi/.env}
-    ports:
-      - "8000:8000"
-    depends_on:
-      timescaledb:
-        condition: service_healthy
-    restart: unless-stopped
-    volumes:
-      - ./certs:/run/secrets/aws:ro
+version: "3.9"
 
-  timescaledb:
+services:
+  db:
     image: timescale/timescaledb:latest-pg16
+    container_name: smarthome-db
     environment:
-      POSTGRES_DB: ${POSTGRES_DB:-smarthome}
-      POSTGRES_USER: ${POSTGRES_USER:?Set POSTGRES_USER in backend-fastapi/.env}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in backend-fastapi/.env}
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
     ports:
-      - "127.0.0.1:5432:5432"
+      - "5432:5432"
     volumes:
-      - timescale-data:/var/lib/postgresql/data
+      - smarthome-db-data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      test: ["CMD-SHELL", "pg_isready -U \"${POSTGRES_USER}\" -d \"${POSTGRES_DB}\""]
       interval: 5s
       timeout: 5s
       retries: 10
-    restart: unless-stopped
+
+  backend:
+    build:
+      context: ..
+      dockerfile: backend-fastapi/Dockerfile
+    container_name: smarthome-backend
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: ${DATABASE_URL}
+      JWT_SECRET: ${JWT_SECRET}
+      MQTT_ENABLED: ${MQTT_ENABLED}
+      DEBUG: ${DEBUG}
+      BOOTSTRAP_ADMIN_EMAIL: ${BOOTSTRAP_ADMIN_EMAIL}
+      BOOTSTRAP_ADMIN_PASSWORD: ${BOOTSTRAP_ADMIN_PASSWORD}
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./:/app
+    command: sh -c "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload"
 
 volumes:
-  timescale-data:
+  smarthome-db-data:

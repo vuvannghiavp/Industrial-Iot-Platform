@@ -1,112 +1,133 @@
-# Smart Home FastAPI backend
+# Backend FastAPI — Enterprise Base
 
-Run the cloud backend and TimescaleDB from this folder:
+Smart Home IoT Platform backend service. Built with **FastAPI + SQLAlchemy 2.0 + Alembic + PostgreSQL/TimescaleDB**.
+
+## Cấu trúc thư mục (Enterprise Layered)
+
+```
+backend-fastapi/
+├── app/
+│   ├── __init__.py
+│   ├── main.py                 # FastAPI app factory, middleware, exception handlers
+│   ├── api/
+│   │   ├── __init__.py
+│   │   ├── deps.py             # Dependencies: get_db, get_current_user
+│   │   └── v1/
+│   │       ├── __init__.py
+│   │       ├── api.py          # Router aggregator
+│   │       ├── auth.py         # Login / register
+│   │       ├── users.py        # User profile
+│   │       └── devices.py      # Device CRUD
+│   ├── core/
+│   │   ├── __init__.py
+│   │   ├── config.py           # Pydantic settings (.env)
+│   │   ├── database.py         # SQLAlchemy engine, session, Base
+│   │   └── security.py         # JWT, Argon2 password hashing
+│   ├── models/
+│   │   ├── __init__.py
+│   │   └── entities.py         # SQLAlchemy models (User, Device, SensorReading, Alert)
+│   ├── schemas/
+│   │   ├── __init__.py
+│   │   ├── user.py             # Pydantic user schemas
+│   │   ├── token.py            # Pydantic token schemas
+│   │   └── device.py           # Pydantic device schemas
+│   ├── mqtt/
+│   │   └── ...                 # MQTT service (IoT gateway)
+│   └── main.py
+├── alembic.ini                 # Alembic configuration
+├── alembic/
+│   ├── env.py                  # Alembic env (connects to SQLAlchemy Base)
+│   └── versions/
+│       └── 0001_init_baseline.py
+├── db/
+│   └── seeds/
+│       ├── 01_roles_and_admin.sql
+│       └── README.md
+├── Dockerfile                  # Multi-stage build
+├── docker-compose.yml          # PostgreSQL + Backend
+├── Makefile                    # Common dev commands
+├── .env.example                # Copy to .env before running
+├── .env                        # Local secrets (gitignored)
+├── requirements.txt            # Python dependencies
+└── README.md
+```
+
+## Quy trình phát triển (Enterprise Workflow)
+
+### 1. Cài đặt môi trường
+```powershell
+# Tạo .venv và cài thư viện
+make install
+
+# Hoặc thủ công:
+python -m venv .venv
+.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+```
+
+### 2. Cấu hình biến môi trường
+```powershell
+# Copy file mẫu
+copy .env.example .env
+# Sửa .env với các giá trị thực (JWT_SECRET, DATABASE_URL, ...)
+```
+
+### 3. Chạy PostgreSQL (Docker)
+```powershell
+docker-compose up -d db
+```
+
+### 4. Chạy migration (tạo bảng)
+```powershell
+make migrate
+# Hoặc:
+.venv\Scripts\alembic.exe upgrade head
+```
+
+### 5. Chạy seed dữ liệu (idempotent)
+```powershell
+# Mở DBeaver hoặc psql, chạy:
+db\seeds\01_roles_and_admin.sql
+```
+
+### 6. Khởi động backend
+```powershell
+make run
+# Hoặc:
+.venv\Scripts\uvicorn.exe app.main:app --host 127.0.0.1 --port 8000 --reload
+```
+
+Truy cập API docs: `http://127.0.0.1:8000/docs`
+
+## Thay đổi schema (Migration)
+
+Khi sửa model trong `app/models/entities.py`:
 
 ```powershell
-Copy-Item .env.example .env
-# Replace all placeholders; POSTGRES_PASSWORD must match DATABASE_URL.
-docker compose up --build
+# 1. Tạo file migration mới
+.venv\Scripts\alembic.exe revision --autogenerate -m "ten_mo_ta"
+
+# 2. Áp dụng vào database
+.venv\Scripts\alembic.exe upgrade head
 ```
 
-The API docs are available at `http://localhost:8000/docs` and the health
-probe at `http://localhost:8000/health`.
+Không bao giờ sửa database trực tiếp bằng DBeaver trên production — phải qua Alembic migration và Git.
 
-Generate independent secrets before deployment, for example with
-`python -c "import secrets; print(secrets.token_hex(32))"`. Compose requires a
-database URL, database user/password, and a JWT secret of at least 32
-characters; it will not fall back to development credentials. PostgreSQL is
-bound to `127.0.0.1:5432` for local DBeaver access and is not exposed on the
-LAN.
+## Các endpoint chính
 
-For development, the API container mounts `certs/` at `/run/secrets/aws`.
-Keep the backend's AWS IoT certificate and key (`certificate.pem.crt` and
-`private.pem.key`) here with `AmazonRootCA1.pem`. Do not put the Mosquitto
-bridge private key in this directory. Attach a policy to the backend
-certificate that allows client ID `smarthome-fastapi` to connect, receive
-telemetry/alerts, and publish commands, then set `MQTT_ENABLED=true`. Set
-`MQTT_SITE_ID` and `MQTT_GATEWAY_ID` to the gateway whose telemetry/alerts the
-backend subscribes to. Complete the `AWS_IOT_*` values in `.env`. Replace
-`JWT_SECRET` and use a bootstrap admin password only for first deployment.
-The bootstrap account is configured by `BOOTSTRAP_ADMIN_EMAIL` and
-`BOOTSTRAP_ADMIN_PASSWORD`.
+| Method | Endpoint | Mô tả |
+|--------|----------|-------|
+| POST | `/api/v1/auth/login` | Đăng nhập, nhận JWT |
+| POST | `/api/v1/auth/register` | Đăng ký user mới |
+| GET | `/api/v1/users/me` | Xem profile user hiện tại |
+| GET | `/api/v1/devices` | Danh sách thiết bị |
+| POST | `/api/v1/devices` | Thêm thiết bị mới |
+| GET | `/api/v1/devices/{id}` | Chi tiết thiết bị |
+| GET | `/health` | Kiểm tra sức khỏe service |
 
-For the backend certificate, attach a policy like this (replace the account,
-region, site, or gateway values if yours differ):
+## Lưu ý bảo mật
 
-```json
-{
-  "Version": "2012-10-17",
-  "Statement": [
-    {
-      "Effect": "Allow",
-      "Action": "iot:Connect",
-      "Resource": "arn:aws:iot:ap-southeast-1:349412601177:client/smarthome-fastapi"
-    },
-    {
-      "Effect": "Allow",
-      "Action": "iot:Subscribe",
-      "Resource": [
-        "arn:aws:iot:ap-southeast-1:349412601177:topicfilter/smarthome/home-01/pi-gateway-01/telemetry",
-        "arn:aws:iot:ap-southeast-1:349412601177:topicfilter/smarthome/home-01/pi-gateway-01/alerts"
-      ]
-    },
-    {
-      "Effect": "Allow",
-      "Action": "iot:Receive",
-      "Resource": [
-        "arn:aws:iot:ap-southeast-1:349412601177:topic/smarthome/home-01/pi-gateway-01/telemetry",
-        "arn:aws:iot:ap-southeast-1:349412601177:topic/smarthome/home-01/pi-gateway-01/alerts"
-      ]
-    },
-    {
-      "Effect": "Allow",
-      "Action": "iot:Publish",
-      "Resource": "arn:aws:iot:ap-southeast-1:349412601177:topic/smarthome/home-01/pi-gateway-01/command"
-    }
-  ]
-}
-```
-
-To bootstrap an administrator on first startup, set both
-`BOOTSTRAP_ADMIN_EMAIL` and `BOOTSTRAP_ADMIN_PASSWORD` to deployment-specific
-values in `.env`; no default user is created when they are blank.
-
-`POST /api/v1/auth/login` uses standard OAuth2 form data: send the email in
-the `username` field and the password in the `password` field. WebSocket
-clients connect to `/ws/telemetry` and authenticate using the `bearer`
-subprotocol followed by the access token. Do not put the token in the URL.
-
-## Family roles and account administration
-
-This deployment is for one household: every authenticated `user` and `admin`
-can view live devices and send fan/light commands. Sensor history is restricted
-to `admin`; `GET /api/v1/sensors/history` returns HTTP 403 for other accounts.
-Only admins can create/list/update users and acknowledge alerts.
-
-`POST /api/v1/auth/change-password` accepts JSON with `current_password` and
-`new_password` (at least 8 characters) and returns a fresh token pair. It
-invalidates the account's earlier access and refresh tokens. Admins update a
-role or account status with `PATCH /api/v1/users/{user_id}`, for example
-`{"is_active": false}` or `{"role": "admin"}`. The final active admin cannot
-be demoted or disabled. `POST /api/v1/alerts/{alert_id}/acknowledge` marks an
-alert as read; it does not resolve the physical condition.
-
-Users' emails are exact, case-sensitive account identifiers: no trimming or
-lowercasing occurs at login or account creation. A deployment of this version
-adds `users.token_version`; tokens issued before this update have no version
-claim and users must sign in once again.
-
-`Base.metadata.create_all()` creates missing tables at API startup. Startup
-also ensures the `sensor_readings.id` sequence and the
-`(time, device_id, sensor_type)` unique index used to deduplicate QoS 1
-redeliveries. Existing duplicate rows for the same device, sensor type, and
-timestamp must be reconciled before that index can be created. Startup adds
-nullable `fan_state` and `light_state` columns to existing `devices` tables;
-the gateway populates them from Modbus coil telemetry and `GET /api/v1/devices`
-returns the last reported states.
-
-Devices are marked offline after no telemetry is received for
-`DEVICE_OFFLINE_TIMEOUT_SECONDS` (default 60 seconds). The API broadcasts that
-status change to connected dashboards over WebSocket. Sensor history requests
-using `interval=1m`, `5m`, `1h`, or `1d` return per-device average values in
-time buckets; `interval=raw` returns the original readings.
+- `.env` chứa secrets, **không bao giờ commit** lên Git (đã có trong `.gitignore`).
+- `JWT_SECRET` phải ít nhất 32 ký tự, thay đổi trước khi deploy production.
+- Mật khẩu được hash bằng Argon2 (không lưu plain text).
+- Tất cả thay đổi cấu trúc DB phải qua Alembic migration.

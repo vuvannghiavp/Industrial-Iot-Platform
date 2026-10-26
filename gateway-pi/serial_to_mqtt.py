@@ -9,6 +9,7 @@ import signal
 import sqlite3
 import statistics
 import threading
+import time
 import uuid
 from collections import defaultdict
 from contextlib import closing
@@ -16,17 +17,19 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import RPi.GPIO as GPIO
 import paho.mqtt.client as mqtt
 from pymodbus.client import ModbusSerialClient
 from pymodbus.exceptions import ModbusException
 
 LOG = logging.getLogger("serial_to_mqtt")
 
-SERIAL_PORT = os.getenv("RS485_PORT", "/dev/ttyUSB0")
+SERIAL_PORT = os.getenv("RS485_PORT", "/dev/ttyAMA0")
 BAUDRATE = int(os.getenv("RS485_BAUDRATE", "9600"))
 SLAVE_ID = int(os.getenv("MODBUS_SLAVE_ID", "1"))
 POLL_SECONDS = float(os.getenv("POLL_SECONDS", "2"))
 SAMPLES_PER_AGGREGATE = 10
+DE_RE_PIN = int(os.getenv("RS485_DE_RE_PIN", "17"))  # GPIO điều khiển DE/RE của MAX485 (bên Pi)
 MQTT_HOST = os.getenv("LOCAL_MQTT_HOST", "127.0.0.1")
 MQTT_PORT = int(os.getenv("LOCAL_MQTT_PORT", "1883"))
 USER_ID = os.getenv("USER_ID", "")
@@ -206,6 +209,13 @@ class GatewayCollector:
         self.outbox = TelemetryOutbox(OUTBOX_PATH)
         self.samples = self.outbox.load_samples()
         self.actuator_states: dict[str, bool] = {}
+
+        # Khởi tạo GPIO cho MAX485 DE/RE (chân 11 / GPIO17 mặc định)
+        GPIO.setwarnings(False)
+        GPIO.setmode(GPIO.BCM)
+        GPIO.setup(DE_RE_PIN, GPIO.OUT, initial=GPIO.LOW)  # Mặc định ở chế độ NHẬN
+        self.de_re_pin = DE_RE_PIN
+
         self.modbus = ModbusSerialClient(
             port=SERIAL_PORT,
             baudrate=BAUDRATE,
@@ -224,6 +234,16 @@ class GatewayCollector:
         self.mqtt.on_connect = self._on_mqtt_connect
         self.mqtt.on_disconnect = self._on_mqtt_disconnect
         self.mqtt.on_message = self._on_mqtt_message
+
+    def _set_tx_mode(self) -> None:
+        """Chuyển MAX485 sang chế độ GỬI (Transmit): DE=CAO, /RE=CAO (nối chung)."""
+        GPIO.output(self.de_re_pin, GPIO.HIGH)
+        time.sleep(0.01)  # đợi MAX485 ổn định (~10 ms)
+
+    def _set_rx_mode(self) -> None:
+        """Chuyển MAX485 về chế độ NHẬN (Receive): DE=THẤP, /RE=THẤP."""
+        GPIO.output(self.de_re_pin, GPIO.LOW)
+        time.sleep(0.01)  # đợi MAX485 ổn định (~10 ms)
 
     def _on_mqtt_connect(
         self,
@@ -291,9 +311,13 @@ class GatewayCollector:
             LOG.warning("Ignoring invalid command on %s: %s", message.topic, exc)
 
     def read_sample(self) -> dict[str, float] | None:
-        response = self.modbus.read_input_registers(
-            address=0, count=len(REGISTER_MAP), device_id=SLAVE_ID
-        )
+        self._set_tx_mode()
+        try:
+            response = self.modbus.read_input_registers(
+                address=0, count=len(REGISTER_MAP), device_id=SLAVE_ID
+            )
+        finally:
+            self._set_rx_mode()
         if response.isError():
             LOG.warning("Modbus read failed: %s", response)
             return None
@@ -310,7 +334,11 @@ class GatewayCollector:
         return sample
 
     def read_actuator_states(self) -> dict[str, bool] | None:
-        response = self.modbus.read_coils(address=0, count=len(COIL_MAP), device_id=SLAVE_ID)
+        self._set_tx_mode()
+        try:
+            response = self.modbus.read_coils(address=0, count=len(COIL_MAP), device_id=SLAVE_ID)
+        finally:
+            self._set_rx_mode()
         if response.isError():
             LOG.warning("Modbus coil read failed: %s", response)
             return None
@@ -436,11 +464,15 @@ class GatewayCollector:
     def handle_command(self, command: dict[str, str]) -> None:
         address = COIL_MAP[command["target"]]
         value = command["action"] == "turn_on"
-        response = self.modbus.write_coil(
-            address=address,
-            value=value,
-            device_id=SLAVE_ID,
+        self._set_tx_mode()
+        try:
+            response = self.modbus.write_coil(
+                address=address,
+                value=value,
+                device_id=SLAVE_ID,
         )
+        finally:
+            self._set_rx_mode()
         if response.isError():
             LOG.error("Modbus command failed for %s: %s", command["target"], response)
             return
@@ -495,6 +527,7 @@ class GatewayCollector:
             self.modbus.close()
             self.mqtt.disconnect()
             self.mqtt.loop_stop()
+            GPIO.cleanup()
 
     def stop(self) -> None:
         self.running = False
