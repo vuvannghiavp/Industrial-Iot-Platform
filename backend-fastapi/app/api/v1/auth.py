@@ -8,7 +8,7 @@ Authentication endpoints.
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_db
+from app.api.v1.deps import get_db
 from app.core.security import create_token, decode_token, hash_password, verify_password
 from app.models.entities import User
 from app.schemas.token import Token
@@ -30,9 +30,8 @@ def login(email: str, password: str, db: Session = Depends(get_db)) -> Token:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN, detail="Inactive user"
         )
-
     access_token = create_token(
-        subject=user.email,
+        subject=str(user.id),
         role=user.role,
         token_type="access",
         token_version=user.token_version,

@@ -9,7 +9,7 @@ Device endpoints.
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_db, get_current_user
+from app.api.v1.deps import get_db, get_current_user
 from app.models.entities import Device, User
 from app.schemas.device import DeviceCreate, DeviceOut
 

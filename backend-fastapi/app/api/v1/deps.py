@@ -1,5 +1,5 @@
 """
-API dependencies.
+API dependencies for v1.
 
 - get_db: database session per request
 - get_current_user: authenticate user from JWT access token
@@ -12,7 +12,7 @@ from fastapi.security import OAuth2PasswordBearer
 from jwt import PyJWTError
 from sqlalchemy.orm import Session
 
-from app.core.database import SessionLocal, get_db as _get_db
+from app.core.database import SessionLocal
 from app.core.security import decode_token
 from app.core.config import get_settings
 from app.models.entities import User
@@ -47,13 +47,13 @@ async def get_current_user(
     )
     try:
         payload = decode_token(token, expected_type="access")
-        email: str | None = payload.get("sub")
-        if email is None:
+        user_id: int | None = payload.get("sub")
+        if user_id is None:
             raise credentials_exception
     except PyJWTError:
         raise credentials_exception
 
-    user = db.query(User).filter(User.email == email).first()
+    user = db.get(User, int(user_id))
     if user is None:
         raise credentials_exception
     if not user.is_active:

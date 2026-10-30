@@ -19,7 +19,6 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import text, update
 
-from app.api.deps import get_current_user  # noqa: F401  (ensures deps load)
 from app.api.v1.api import api_router
 from app.api import websocket as ws_router
 from app.core.config import get_settings
