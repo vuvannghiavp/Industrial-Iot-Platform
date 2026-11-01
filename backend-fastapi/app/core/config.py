@@ -61,6 +61,11 @@ class Settings(BaseSettings):
     mqtt_topic_prefix: str = "smarthome"
     mqtt_site_id: str = "home-01"
     mqtt_gateway_id: str = "pi-gateway-01"
+    aws_iot_endpoint: str = ""
+    aws_iot_port: int = 8883
+    aws_iot_ca_file: str = ""
+    aws_iot_cert_file: str = ""
+    aws_iot_key_file: str = ""
 
     # --- CORS ---
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173,http://localhost:4173,http://127.0.0.1:4173"

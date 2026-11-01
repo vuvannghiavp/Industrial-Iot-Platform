@@ -22,7 +22,7 @@ from sqlalchemy import text, update
 from app.api.v1.api import api_router
 from app.api import websocket as ws_router
 from app.core.config import get_settings
-from app.core.database import Base, SessionLocal, engine, create_tables
+from app.core.database import SessionLocal, create_tables, engine
 from app.core.security import hash_password
 from app.models import Device, User
 from app.mqtt import MqttService
@@ -193,7 +193,7 @@ app.add_middleware(
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Accept", "Authorization", "Content-Type", "X-Request-ID"],
 )
-app.add_middleware(add_request_id)
+app.middleware("http")(add_request_id)
 
 # --- Exception handlers ---
 @app.exception_handler(HTTPException)
