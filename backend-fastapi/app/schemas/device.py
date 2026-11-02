@@ -3,6 +3,8 @@ Pydantic schemas for Device.
 """
 
 from datetime import datetime
+from typing import Literal
+
 from pydantic import BaseModel, ConfigDict
 
 
@@ -24,3 +26,22 @@ class DeviceOut(BaseModel):
     last_seen_at: datetime | None
     fan_state: bool | None
     light_state: bool | None
+
+
+class DeviceUpdate(BaseModel):
+    gateway_id: str | None = None
+    name: str | None = None
+    kind: str | None = None
+
+
+class DeviceControlCommand(BaseModel):
+    target: Literal["fan", "light"]
+    action: Literal["turn_on", "turn_off"]
+
+
+class DeviceControlResult(BaseModel):
+    status: Literal["accepted"]
+    device_id: str
+    target: Literal["fan", "light"]
+    action: Literal["turn_on", "turn_off"]
+    message: str

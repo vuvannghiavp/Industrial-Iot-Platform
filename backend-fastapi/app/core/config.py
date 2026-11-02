@@ -8,7 +8,7 @@ All secrets must come from environment — never hardcode in source code.
 from functools import lru_cache
 from typing import List
 
-from pydantic import Field, field_validator
+from pydantic import AliasChoices, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -42,7 +42,10 @@ class Settings(BaseSettings):
         )
 
     # --- Security (JWT + Argon2) ---
-    jwt_secret: str = Field(default="change-me-in-production-min-32-chars")
+    jwt_secret: str = Field(
+        default="change-me-in-production-min-32-chars",
+        validation_alias=AliasChoices("JWT_SECRET", "JWT_SECRET_KEY"),
+    )
     jwt_algorithm: str = "HS256"
     access_token_minutes: int = 30
     refresh_token_days: int = 14

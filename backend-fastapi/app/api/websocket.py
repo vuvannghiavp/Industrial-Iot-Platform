@@ -25,12 +25,13 @@ async def telemetry_websocket(websocket: WebSocket) -> None:
             user = db.get(User, int(payload["sub"]))
             if user is None or not user.is_active or payload.get("tv") != user.token_version:
                 raise ValueError("Inactive or unknown user")
+            role = user.role
     except Exception:
         await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
         return
 
     manager = websocket.app.state.websocket_manager
-    await manager.connect(websocket, subprotocol="bearer")
+    await manager.connect(websocket, role=role, subprotocol="bearer")
     try:
         while True:
             # Keeping a receive loop allows clients to send ping messages and

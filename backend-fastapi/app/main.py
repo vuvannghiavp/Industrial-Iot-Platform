@@ -36,18 +36,26 @@ logging.basicConfig(
 
 class WebSocketManager:
     def __init__(self) -> None:
-        self.connections: set[WebSocket] = set()
+        self.connections: dict[WebSocket, str] = {}
 
-    async def connect(self, websocket: WebSocket, subprotocol: str | None = None) -> None:
+    async def connect(
+        self,
+        websocket: WebSocket,
+        role: str,
+        subprotocol: str | None = None,
+    ) -> None:
         await websocket.accept(subprotocol=subprotocol)
-        self.connections.add(websocket)
+        self.connections[websocket] = role
 
     def disconnect(self, websocket: WebSocket) -> None:
-        self.connections.discard(websocket)
+        self.connections.pop(websocket, None)
 
     async def broadcast(self, event: dict) -> None:
         disconnected: list[WebSocket] = []
-        for connection in tuple(self.connections):
+        admin_only = event.get("event") == "alert"
+        for connection, role in tuple(self.connections.items()):
+            if admin_only and role != "admin":
+                continue
             try:
                 await connection.send_json(event)
             except Exception:

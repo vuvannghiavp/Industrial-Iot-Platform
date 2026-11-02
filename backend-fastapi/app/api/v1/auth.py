@@ -2,15 +2,16 @@
 Authentication endpoints.
 
 - POST /api/v1/auth/login   -> email/password, returns JWT access token
-- POST /api/v1/auth/register -> create new user account
+- POST /api/v1/auth/register -> legacy admin-only user creation endpoint
 """
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy.orm import Session
 
+from app.api.v1.dependencies import AdminUser
 from app.api.v1.deps import get_db
-from app.core.security import create_token, decode_token, hash_password, verify_password
+from app.core.security import create_token, hash_password, verify_password
 from app.models.entities import User
 from app.schemas.token import Token
 from app.schemas.user import UserCreate, UserOut
@@ -44,8 +45,12 @@ def login(
 
 
 @router.post("/register", response_model=UserOut, status_code=status.HTTP_201_CREATED, tags=["auth"])
-def register(user_in: UserCreate, db: Session = Depends(get_db)) -> UserOut:
-    """Create a new user account."""
+def register(
+    user_in: UserCreate,
+    current_user: AdminUser,
+    db: Session = Depends(get_db),
+) -> UserOut:
+    """Create a standard user account (admin only; use ``POST /users`` for new clients)."""
     existing = db.query(User).filter(User.email == user_in.email).first()
     if existing:
         raise HTTPException(
@@ -56,7 +61,8 @@ def register(user_in: UserCreate, db: Session = Depends(get_db)) -> UserOut:
     new_user = User(
         email=user_in.email,
         password_hash=hash_password(user_in.password),
-        role=user_in.role,
+        # Public registration must never grant administrative access.
+        role="user",
         is_active=True,
         token_version=0,
     )
