@@ -1,0 +1,13 @@
+node_modules
+dist
+.git
+.gitignore
+.dockerignore
+.env
+.env.*
+!.env.example
+npm-debug.log*
+coverage
+.test-dist
+README.md
+tests
