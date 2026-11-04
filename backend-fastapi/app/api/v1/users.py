@@ -3,12 +3,13 @@ User endpoints. The single administrator manages all user accounts.
 """
 
 from fastapi import APIRouter, Depends, HTTPException, status
+from datetime import UTC, datetime
 from sqlalchemy.orm import Session
 
 from app.api.v1.dependencies import AdminUser, CurrentUser
 from app.api.v1.deps import get_db
 from app.core.security import hash_password
-from app.models.entities import User
+from app.models.entities import RefreshTokenSession, User
 from app.schemas.user import UserCreate, UserOut, UserUpdate
 
 router = APIRouter()
@@ -91,6 +92,11 @@ def update_user(
     if user_in.is_active is not None:
         user.is_active = user_in.is_active
         user.token_version += 1
+    if user_in.password is not None or user_in.is_active is not None:
+        db.query(RefreshTokenSession).filter(RefreshTokenSession.user_id == user.id).update(
+            {RefreshTokenSession.revoked_at: datetime.now(UTC)},
+            synchronize_session=False,
+        )
     db.commit()
     db.refresh(user)
     return user

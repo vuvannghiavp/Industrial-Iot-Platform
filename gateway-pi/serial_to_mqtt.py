@@ -15,7 +15,7 @@ from collections import defaultdict
 from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import RPi.GPIO as GPIO
 import paho.mqtt.client as mqtt
@@ -29,6 +29,7 @@ BAUDRATE = int(os.getenv("RS485_BAUDRATE", "9600"))
 SLAVE_ID = int(os.getenv("MODBUS_SLAVE_ID", "1"))
 POLL_SECONDS = float(os.getenv("POLL_SECONDS", "2"))
 SAMPLES_PER_AGGREGATE = 10
+RS485_DIRECTION_DELAY_SECONDS = float(os.getenv("RS485_DIRECTION_DELAY_SECONDS", "0.001"))
 DE_RE_PIN = int(os.getenv("RS485_DE_RE_PIN", "17"))  # GPIO điều khiển DE/RE của MAX485 (bên Pi)
 MQTT_HOST = os.getenv("LOCAL_MQTT_HOST", "127.0.0.1")
 MQTT_PORT = int(os.getenv("LOCAL_MQTT_PORT", "1883"))
@@ -80,6 +81,39 @@ SENSOR_TOPIC_MAP = {
 }
 
 
+class DirectionControlledModbusSerialClient(ModbusSerialClient):
+    """Toggle an external RS485 DE/RE pin around each UART write.
+
+    ``ModbusSerialClient`` sends a request and then blocks while waiting for the
+    slave response. Toggling the pin around the higher-level read/write calls
+    would keep the receiver disabled during that response. Overriding ``send``
+    switches to receive mode before PyModbus calls ``recv``.
+    """
+
+    def __init__(
+        self,
+        *args: Any,
+        set_tx_mode: Callable[[], None],
+        set_rx_mode: Callable[[], None],
+        **kwargs: Any,
+    ) -> None:
+        super().__init__(*args, **kwargs)
+        self._set_tx_mode = set_tx_mode
+        self._set_rx_mode = set_rx_mode
+
+    def send(self, request: bytes, addr: tuple | None = None) -> int:
+        self._set_tx_mode()
+        try:
+            sent = super().send(request, addr)
+            # write() can return before the UART shift register is empty.
+            # Flush before releasing DE so the final frame byte is not cut off.
+            if self.socket is not None:
+                self.socket.flush()
+            return sent
+        finally:
+            self._set_rx_mode()
+
+
 class TelemetryOutbox:
     """Small durable FIFO so telemetry survives gateway/broker interruptions."""
 
@@ -111,7 +145,7 @@ class TelemetryOutbox:
 
     def _connect(self) -> sqlite3.Connection:
         db = sqlite3.connect(self.path, timeout=10)
-        db.execute("PRAGMA synchronous=FULL")
+        db.execute("PRAGMA synchronous=FULL")       # Ensure full durability of transactions
         return db
 
     def load_samples(self) -> list[dict[str, float]]:
@@ -216,13 +250,15 @@ class GatewayCollector:
         GPIO.setup(DE_RE_PIN, GPIO.OUT, initial=GPIO.LOW)  # Mặc định ở chế độ NHẬN
         self.de_re_pin = DE_RE_PIN
 
-        self.modbus = ModbusSerialClient(
+        self.modbus = DirectionControlledModbusSerialClient(
             port=SERIAL_PORT,
             baudrate=BAUDRATE,
             parity="N",
             stopbits=1,
             bytesize=8,
             timeout=1,
+            set_tx_mode=self._set_tx_mode,
+            set_rx_mode=self._set_rx_mode,
         )
         self.mqtt = mqtt.Client(
             mqtt.CallbackAPIVersion.VERSION2,
@@ -238,12 +274,12 @@ class GatewayCollector:
     def _set_tx_mode(self) -> None:
         """Chuyển MAX485 sang chế độ GỬI (Transmit): DE=CAO, /RE=CAO (nối chung)."""
         GPIO.output(self.de_re_pin, GPIO.HIGH)
-        time.sleep(0.01)  # đợi MAX485 ổn định (~10 ms)
+        time.sleep(RS485_DIRECTION_DELAY_SECONDS)
 
     def _set_rx_mode(self) -> None:
         """Chuyển MAX485 về chế độ NHẬN (Receive): DE=THẤP, /RE=THẤP."""
         GPIO.output(self.de_re_pin, GPIO.LOW)
-        time.sleep(0.01)  # đợi MAX485 ổn định (~10 ms)
+        time.sleep(RS485_DIRECTION_DELAY_SECONDS)
 
     def _on_mqtt_connect(
         self,
@@ -311,13 +347,9 @@ class GatewayCollector:
             LOG.warning("Ignoring invalid command on %s: %s", message.topic, exc)
 
     def read_sample(self) -> dict[str, float] | None:
-        self._set_tx_mode()
-        try:
-            response = self.modbus.read_input_registers(
-                address=0, count=len(REGISTER_MAP), device_id=SLAVE_ID
-            )
-        finally:
-            self._set_rx_mode()
+        response = self.modbus.read_input_registers(
+            address=0, count=len(REGISTER_MAP), device_id=SLAVE_ID
+        )
         if response.isError():
             LOG.warning("Modbus read failed: %s", response)
             return None
@@ -334,11 +366,7 @@ class GatewayCollector:
         return sample
 
     def read_actuator_states(self) -> dict[str, bool] | None:
-        self._set_tx_mode()
-        try:
-            response = self.modbus.read_coils(address=0, count=len(COIL_MAP), device_id=SLAVE_ID)
-        finally:
-            self._set_rx_mode()
+        response = self.modbus.read_coils(address=0, count=len(COIL_MAP), device_id=SLAVE_ID)
         if response.isError():
             LOG.warning("Modbus coil read failed: %s", response)
             return None
@@ -464,15 +492,11 @@ class GatewayCollector:
     def handle_command(self, command: dict[str, str]) -> None:
         address = COIL_MAP[command["target"]]
         value = command["action"] == "turn_on"
-        self._set_tx_mode()
-        try:
-            response = self.modbus.write_coil(
-                address=address,
-                value=value,
-                device_id=SLAVE_ID,
+        response = self.modbus.write_coil(
+            address=address,
+            value=value,
+            device_id=SLAVE_ID,
         )
-        finally:
-            self._set_rx_mode()
         if response.isError():
             LOG.error("Modbus command failed for %s: %s", command["target"], response)
             return

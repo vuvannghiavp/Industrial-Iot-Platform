@@ -295,10 +295,10 @@ export class SmartHomeApiClient {
   }
 
   /**
-   * GET /api/v1/auth/me
+   * GET /api/v1/users/me
    */
   public async getMe(): Promise<UserProfile> {
-    const { data } = await this.requestWithAuth<UserProfile>('/api/v1/auth/me', {
+    const { data } = await this.requestWithAuth<UserProfile>('/api/v1/users/me', {
       method: 'GET',
     });
     return data;

@@ -272,7 +272,7 @@ export class DashboardStore {
 
   /**
    * Khởi tạo dữ liệu Dashboard thật:
-   * Gọi GET /api/v1/devices và GET /api/v1/sensors/latest (kèm GET /api/v1/auth/me & GET /api/v1/alerts),
+   * Gọi GET /api/v1/devices và GET /api/v1/sensors/latest (kèm GET /api/v1/users/me & GET /api/v1/alerts),
    * sau đó mở kết nối WebSocket realtime.
    */
   public async bootstrapLiveDashboard(fallbackEmail?: string): Promise<void> {

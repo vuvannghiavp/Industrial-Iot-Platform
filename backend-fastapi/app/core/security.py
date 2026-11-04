@@ -33,6 +33,7 @@ def create_token(
     token_type: str,
     token_version: int,
     expires_delta: timedelta | None = None,
+    session_id: str | None = None,
 ) -> str:
     """
     Create a signed JWT token.
@@ -62,6 +63,8 @@ def create_token(
         "iat": now,
         "exp": now + lifespan,
     }
+    if session_id is not None:
+        to_encode["jti"] = session_id
     return jwt.encode(
         to_encode, settings.jwt_secret, algorithm=settings.jwt_algorithm
     )

@@ -120,7 +120,7 @@ test('2. Luồng tải Devices & Sensors ban đầu và xử lý dữ liệu r�
     if (url.endsWith('/api/v1/sensors/latest')) {
       return jsonResponse(200, []);
     }
-    if (url.endsWith('/api/v1/auth/me')) {
+      if (url.endsWith('/api/v1/users/me')) {
       return jsonResponse(200, { email: 'user@smarthome.vn' });
     }
     if (url.includes('/api/v1/alerts')) {

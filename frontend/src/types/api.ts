@@ -23,7 +23,7 @@ export interface AuthTokens {
 }
 
 /**
- * GET /api/v1/auth/me response
+ * GET /api/v1/users/me response
  */
 export interface UserProfile {
   id?: string | number;

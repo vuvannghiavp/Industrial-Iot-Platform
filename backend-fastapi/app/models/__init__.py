@@ -1,3 +1,3 @@
-from app.models.entities import Alert, Device, SensorReading, User
+from app.models.entities import Alert, Device, RefreshTokenSession, SensorReading, User
 
-__all__ = ["Alert", "Device", "SensorReading", "User"]
+__all__ = ["Alert", "Device", "RefreshTokenSession", "SensorReading", "User"]

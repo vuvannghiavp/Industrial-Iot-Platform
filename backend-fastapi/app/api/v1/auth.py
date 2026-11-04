@@ -8,15 +8,46 @@ Authentication endpoints.
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy.orm import Session
+from datetime import UTC, datetime, timedelta
+from uuid import uuid4
 
 from app.api.v1.dependencies import AdminUser
 from app.api.v1.deps import get_db
-from app.core.security import create_token, hash_password, verify_password
-from app.models.entities import User
-from app.schemas.token import Token
+from app.core.config import get_settings
+from app.core.security import create_token, decode_token, hash_password, verify_password
+from app.models.entities import RefreshTokenSession, User
+from app.schemas.token import RefreshTokenRequest, Token
 from app.schemas.user import UserCreate, UserOut
 
 router = APIRouter()
+
+
+def issue_token_pair(user: User, db: Session) -> Token:
+    """Create an access token and a persisted, one-time refresh-token session."""
+    settings = get_settings()
+    refresh_session = RefreshTokenSession(
+        id=uuid4().hex,
+        user_id=user.id,
+        expires_at=datetime.now(UTC) + timedelta(days=settings.refresh_token_days),
+    )
+    db.add(refresh_session)
+    db.flush()
+    return Token(
+        access_token=create_token(
+            subject=str(user.id),
+            role=user.role,
+            token_type="access",
+            token_version=user.token_version,
+        ),
+        refresh_token=create_token(
+            subject=str(user.id),
+            role=user.role,
+            token_type="refresh",
+            token_version=user.token_version,
+            expires_delta=timedelta(days=settings.refresh_token_days),
+            session_id=refresh_session.id,
+        ),
+    )
 
 
 @router.post("/login", response_model=Token, tags=["auth"])
@@ -35,13 +66,69 @@ def login(
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN, detail="Inactive user"
         )
-    access_token = create_token(
-        subject=str(user.id),
-        role=user.role,
-        token_type="access",
-        token_version=user.token_version,
-    )
-    return Token(access_token=access_token)
+    tokens = issue_token_pair(user, db)
+    db.commit()
+    return tokens
+
+
+@router.post("/refresh", response_model=Token, tags=["auth"])
+def refresh_tokens(
+    refresh_in: RefreshTokenRequest,
+    db: Session = Depends(get_db),
+) -> Token:
+    """Rotate a refresh token and issue a new access/refresh token pair."""
+    payload = decode_token(refresh_in.refresh_token, expected_type="refresh")
+    session_id = payload.get("jti")
+    try:
+        user_id = int(payload["sub"])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid refresh token") from exc
+
+    session = db.get(RefreshTokenSession, session_id)
+    user = db.get(User, user_id)
+    now = datetime.now(UTC)
+    if (
+        not isinstance(session_id, str)
+        or session is None
+        or user is None
+        or session.user_id != user.id
+        or session.revoked_at is not None
+        or session.expires_at <= now
+        or not user.is_active
+        or payload.get("tv") != user.token_version
+    ):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or revoked refresh token")
+
+    # Rotation makes a stolen refresh token unusable after its first use.
+    session.revoked_at = now
+    tokens = issue_token_pair(user, db)
+    db.commit()
+    return tokens
+
+
+@router.post("/logout", status_code=status.HTTP_204_NO_CONTENT, tags=["auth"])
+def logout(
+    refresh_in: RefreshTokenRequest,
+    db: Session = Depends(get_db),
+) -> None:
+    """Revoke the submitted refresh-token session without exposing session state."""
+    payload = decode_token(refresh_in.refresh_token, expected_type="refresh")
+    session_id = payload.get("jti")
+    try:
+        user_id = int(payload["sub"])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid refresh token") from exc
+
+    session = db.get(RefreshTokenSession, session_id)
+    if (
+        not isinstance(session_id, str)
+        or session is None
+        or session.user_id != user_id
+        or session.revoked_at is not None
+    ):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or revoked refresh token")
+    session.revoked_at = datetime.now(UTC)
+    db.commit()
 
 
 @router.post("/register", response_model=UserOut, status_code=status.HTTP_201_CREATED, tags=["auth"])

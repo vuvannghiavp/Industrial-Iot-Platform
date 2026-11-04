@@ -6,6 +6,21 @@
 Modbus node or open `/dev/ttyUSB0`; it sends validated commands to MQTT and
 the gateway executes them on its Modbus connection.
 
+## RS485 wiring on Raspberry Pi
+
+The gateway uses UART0 at `/dev/ttyAMA0`: GPIO14 (physical pin 8, TXD) connects
+to the transceiver `DI`, GPIO15 (physical pin 10, RXD) connects to `RO`, and
+GPIO17 (physical pin 11) connects to `DE` and `/RE` tied together. Connect a
+common GND and connect the transceiver `A`/`B` pair to the RS485 bus; never
+connect RS485 A/B directly to Raspberry Pi GPIO. Use a 3.3V-compatible RS485
+transceiver (such as MAX3485/SP3485), or level-shift the transceiver `RO`
+output before connecting it to GPIO15.
+
+GPIO17 is raised only while the UART sends a Modbus frame. The gateway flushes
+the final byte then lowers it before listening for the slave response. Tune
+`RS485_DIRECTION_DELAY_SECONDS` only if the transceiver needs extra settling
+time; the default is one millisecond.
+
 Telemetry is averaged over ten successful samples and published at QoS 1 to
 `home/v1/<USER_ID>/<ROOM_ID>/<DEVICE_ID>/telemetry/<sensor_id>/<measurement>`
 for local consumers. The gateway also publishes the existing aggregate to
