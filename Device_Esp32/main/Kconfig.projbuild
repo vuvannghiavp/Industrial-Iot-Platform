@@ -1,39 +1,56 @@
 menu "Home MQTT Settings"
 
-config HOME_USER_ID
-    string "Home owner user ID"
-    default ""
-
 config HOME_ROOM_ID
     string "Room ID"
-    default ""
+    default "living-room-01"
 
 config HOME_DEVICE_ID
     string "Device ID"
-    default ""
+    default "esp32-01"
 
 config HOME_TEMPERATURE_SENSOR_ID
     string "Temperature sensor ID"
-    default "dht22-01"
+    default "dht22-temp-01"
 
 config HOME_HUMIDITY_SENSOR_ID
     string "Humidity sensor ID"
-    default "dht22-01"
+    default "dht22-humi-01"
 
 config HOME_ILLUMINANCE_SENSOR_ID
     string "Illuminance sensor ID"
-    default "illuminance-01"
+    default "bh1750-illum-01"
 
 config HOME_MOTION_SENSOR_ID
     string "Motion sensor ID"
-    default "motion-01"
+    default "dht22-motion-01"
 
 config HOME_MQTT_BROKER_URI
     string "Local Mosquitto broker URI (mqtt:// without TLS)"
-    default "mqtt://192.168.1.10:1883"
+    default "mqtt://192.168.100.188:1883"
+
+config HOME_USER_ID
+    string "Home owner user ID-username"
+    default "user-01"
 
 config HOME_MQTT_PASSWORD
     string "Local Mosquitto password"
-    default ""
+    default "9xbVzGSeK5xN8dOhdgKph3q6E1JkRl8KuyQ0g8mKlx8"
 
+config ESP_WIFI_SSID
+    string "WiFi SSID"
+    default "Wiinvent tang 3"
+    help
+        SSID (network name) for the example to connect to.
+
+config ESP_WIFI_PASSWORD
+    string "WiFi Password"
+    default "Wiinvent@123"
+    help
+        WiFi password (WPA or WPA2) for the example to use.
+
+config ESP_MAXIMUM_RETRY
+    int "Maximum retry"
+    default 5
+    help
+        Set the Maximum retry to avoid station reconnecting to the AP unlimited when the AP is really inexistent.
 endmenu

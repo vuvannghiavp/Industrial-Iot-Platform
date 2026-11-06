@@ -1,4 +1,3 @@
-#include "driver/ledc.h"
 #include "driver/gpio.h"
 #include "zh_bh1750.h"
 #include "driver/gpio.h"
@@ -24,35 +23,6 @@ void hardware_init(void)
 	};
 	gpio_config(&io_conf);
 
-	/* LEDC PWM */
-	gpio_set_level(IN1_GPIO, 1);
-	gpio_set_level(IN2_GPIO, 0);
-	gpio_config_t io_confic = {
-		.mode = GPIO_MODE_OUTPUT,
-		.pin_bit_mask = (1ULL << IN1_GPIO) | (1ULL << IN2_GPIO),
-		.pull_up_en = GPIO_PULLUP_DISABLE,
-		.pull_down_en = GPIO_PULLDOWN_DISABLE,
-		.intr_type = GPIO_INTR_DISABLE,
-	};
-	gpio_config(&io_confic);
-	ledc_timer_config_t timer_conf = {
-		.speed_mode = PWM_MODE,
-		.timer_num = PWM_TIMER,
-		.duty_resolution =PWM_DUTY_RES,
-		.freq_hz = PWM_FREQ_HZ,
-		.clk_cfg = LEDC_AUTO_CLK,
-	};
-	ledc_timer_config(&timer_conf);
-
-	ledc_channel_config_t channel_conf = {
-		.gpio_num = FAN_PWM_GPIO,
-		.speed_mode = PWM_MODE,
-		.channel = PWM_CHANNEL,
-		.timer_sel = PWM_TIMER,
-		.duty = 0,
-		.hpoint = 0,
-	};
-	ledc_channel_config(&channel_conf);
 }
 void bh_1750_init(void){
         esp_log_level_set("zh_bh1750", ESP_LOG_ERROR);

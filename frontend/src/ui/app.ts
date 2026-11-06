@@ -4,6 +4,7 @@ import {
   DashboardStore,
   createInitialControlState,
   makeControlKey,
+  makeLightModeKey,
   makeSensorKey,
 } from '../state/dashboardStore';
 import {
@@ -11,6 +12,7 @@ import {
   ControlTarget,
   DeviceItem,
   HistoryInterval,
+  LightControlMode,
   SensorReading,
   SensorType,
 } from '../types/api';
@@ -998,7 +1000,7 @@ export class SmartHomeDashboardApp {
             <div>
               <h2 class="panel-title">Điều khiển Quạt &amp; Đèn (MQTT Control)</h2>
               <p class="panel-subtitle">
-                Endpoint: <code>POST /api/v1/devices/{device_id}/control</code> · Chỉ hỗ trợ target <code>fan</code> và <code>light</code>
+                Bật/tắt: <code>POST /api/v1/devices/{device_id}/control</code> · Chế độ đèn: <code>POST /api/v1/devices/{device_id}/light-mode</code>
               </p>
             </div>
             <span class="status-pill amber">Trạng thái lấy từ Modbus</span>
@@ -1072,6 +1074,13 @@ export class SmartHomeDashboardApp {
     const commandPending = isSending || ctrl.dispatchStatus === 'queued_202';
     const controlsDisabled = commandPending || !dev.is_online;
     const hasError = ctrl.dispatchStatus.startsWith('error');
+    const lightMode =
+      target === 'light'
+        ? state.lightModeStates[makeLightModeKey(dev.id)] || undefined
+        : undefined;
+    const lightModePending = lightMode?.dispatchStatus === 'sending';
+    const isAutomaticLight = lightMode?.selectedMode === 'auto';
+    const manualLightControlsDisabled = controlsDisabled || lightModePending || isAutomaticLight;
 
     return `
       <div class="control-signal-row" data-testid="control-row-${escapeHtml(dev.id)}-${escapeHtml(target)}">
@@ -1106,6 +1115,46 @@ export class SmartHomeDashboardApp {
           </div>
         </div>
 
+        ${
+          target === 'light' && lightMode
+            ? `<div style="margin-top:12px;padding:11px 12px;border:1px solid var(--border-subtle);border-radius:8px;background:rgba(15,17,21,.28);">
+                 <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+                   <div>
+                     <div class="state-box-label">Chế độ vận hành đèn</div>
+                     <div style="font-size:12px;color:var(--text-secondary);margin-top:3px;">${escapeHtml(lightMode.statusMessage)}</div>
+                   </div>
+                   <div class="control-btn-group">
+                     <button
+                       type="button"
+                       class="btn-pill ${lightMode.selectedMode === 'manual' ? 'primary active-desired' : ''}"
+                       data-light-mode-device="${escapeHtml(dev.id)}"
+                       data-light-mode="manual"
+                       ${lightModePending || !dev.is_online ? 'disabled' : ''}
+                     >
+                       Thủ công
+                     </button>
+                     <button
+                       type="button"
+                       class="btn-pill turn-on ${lightMode.selectedMode === 'auto' ? 'active-desired' : ''}"
+                       data-light-mode-device="${escapeHtml(dev.id)}"
+                       data-light-mode="auto"
+                       ${lightModePending || !dev.is_online ? 'disabled' : ''}
+                     >
+                       Tự động theo chuyển động
+                     </button>
+                   </div>
+                 </div>
+                 <div style="font-size:11.5px;color:var(--text-secondary);margin-top:8px;">
+                   ${
+                     isAutomaticLight
+                       ? 'Đèn do ESP32 bật/tắt theo cảm biến chuyển động; điều khiển thủ công đang bị khóa.'
+                       : 'Ở chế độ Thủ công, dùng nút Bật/Tắt bên dưới để điều khiển relay đèn.'
+                   }
+                 </div>
+               </div>`
+            : ''
+        }
+
         <div class="control-actions-bar">
           <div class="control-status-msg ${hasError ? 'error' : ctrl.dispatchStatus === 'queued_202' ? 'queued' : ''}">
             ${escapeHtml(ctrl.statusMessage)}
@@ -1117,7 +1166,7 @@ export class SmartHomeDashboardApp {
               data-control-device="${escapeHtml(dev.id)}"
               data-control-target="${escapeHtml(target)}"
               data-control-action="turn_on"
-              ${controlsDisabled ? 'disabled' : ''}
+              ${target === 'light' ? (manualLightControlsDisabled ? 'disabled' : '') : (controlsDisabled ? 'disabled' : '')}
             >
               Bật (turn_on)
             </button>
@@ -1127,12 +1176,12 @@ export class SmartHomeDashboardApp {
               data-control-device="${escapeHtml(dev.id)}"
               data-control-target="${escapeHtml(target)}"
               data-control-action="turn_off"
-              ${controlsDisabled ? 'disabled' : ''}
+              ${target === 'light' ? (manualLightControlsDisabled ? 'disabled' : '') : (controlsDisabled ? 'disabled' : '')}
             >
               Tắt (turn_off)
             </button>
             ${
-              hasError && ctrl.desiredAction && dev.is_online
+              hasError && ctrl.desiredAction && dev.is_online && !(target === 'light' && isAutomaticLight)
                 ? `<button
                      type="button"
                      class="btn-pill primary"
@@ -1359,6 +1408,17 @@ export class SmartHomeDashboardApp {
         const action = btn.getAttribute('data-control-action') as ControlAction | null;
         if (deviceId && (target === 'fan' || target === 'light') && (action === 'turn_on' || action === 'turn_off')) {
           void this.store.sendControlCommand(deviceId, target, action);
+        }
+      });
+    });
+
+    // Light mode (manual / automatic motion sensing)
+    this.root.querySelectorAll<HTMLButtonElement>('[data-light-mode-device]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const deviceId = btn.getAttribute('data-light-mode-device');
+        const mode = btn.getAttribute('data-light-mode') as LightControlMode | null;
+        if (deviceId && (mode === 'auto' || mode === 'manual')) {
+          void this.store.sendLightModeCommand(deviceId, mode);
         }
       });
     });

@@ -7,7 +7,9 @@ pattern write home/v1/%u/+/+/availability
 
 # Add one user section per household user ID that sends the legacy aggregate
 # to AWS. The shared %u patterns above scope local topics to each username.
-user 1
+
+
+user user-01
 topic write smarthome/home-01/pi-gateway-01/telemetry
 
 user node_red

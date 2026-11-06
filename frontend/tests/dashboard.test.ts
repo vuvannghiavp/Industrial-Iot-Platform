@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { TokenStore, StorageLike } from '../src/services/tokenStore';
 import { SmartHomeApiClient, ApiError } from '../src/services/apiClient';
 import { TelemetryWebSocketClient, WebSocketLike } from '../src/services/wsClient';
-import { DashboardStore, makeControlKey, makeSensorKey } from '../src/state/dashboardStore';
+import { DashboardStore, makeControlKey, makeLightModeKey, makeSensorKey } from '../src/state/dashboardStore';
 
 class MemoryStorage implements StorageLike {
   private map = new Map<string, string>();
@@ -466,4 +466,49 @@ test('5. Luồng Xử lý 401: tự động refresh tối đa 1 lần (single-fl
   assert.equal(failRefreshCalls, 1, 'Chỉ thử refresh tối đa 1 lần trước khi yêu cầu đăng nhập lại');
   assert.equal(tokenStore.hasTokens(), false, 'Phải xóa toàn bộ token khi refresh thất bại');
   assert.match(String(expiredCallbackReason), /hết hạn/);
+});
+
+test('6. Đổi chế độ đèn gửi đúng API và chỉ đổi trạng thái UI sau HTTP 202', async () => {
+  const tokenStore = new TokenStore(new MemoryStorage());
+  tokenStore.setTokens({
+    access_token: 'light-mode-token',
+    refresh_token: 'light-mode-refresh',
+    token_type: 'bearer',
+  });
+  let statusToReturn = 202;
+  let payload: Record<string, string> | null = null;
+  const apiClient = new SmartHomeApiClient({
+    baseUrl: 'http://localhost:8000',
+    tokenStore,
+    fetchImpl: async (input, init) => {
+      if (String(input).endsWith('/api/v1/devices/esp32-01/light-mode')) {
+        payload = JSON.parse(String(init?.body || '{}'));
+        return statusToReturn === 202
+          ? jsonResponse(202, { status: 'accepted', mode: 'auto' })
+          : jsonResponse(503, { detail: 'MQTT service is unavailable' });
+      }
+      return jsonResponse(200, []);
+    },
+  });
+  const wsClient = new TelemetryWebSocketClient({
+    wsBaseUrl: 'ws://localhost:8000',
+    tokenStore,
+    wsFactory: (url, protocols) => new MockWebSocket(url, protocols),
+  });
+  const store = new DashboardStore(tokenStore, apiClient, wsClient);
+
+  const accepted = await store.sendLightModeCommand('esp32-01', 'auto');
+  assert.deepEqual(payload, { mode: 'auto' });
+  assert.equal(accepted.selectedMode, 'auto');
+  assert.equal(accepted.dispatchStatus, 'queued_202');
+
+  statusToReturn = 503;
+  const failed = await store.sendLightModeCommand('esp32-01', 'manual');
+  assert.equal(failed.dispatchStatus, 'error_503');
+  assert.equal(
+    failed.selectedMode,
+    'auto',
+    'Khi publish thất bại, UI phải giữ chế độ đã được backend nhận gần nhất.'
+  );
+  assert.equal(store.getState().lightModeStates[makeLightModeKey('esp32-01')]?.selectedMode, 'auto');
 });

@@ -13,6 +13,9 @@ export type ControlTarget = 'fan' | 'light';
 
 export type ControlAction = 'turn_on' | 'turn_off';
 
+/** Chế độ điều khiển đèn trên ESP32: tự động theo cảm biến chuyển động hoặc thủ công. */
+export type LightControlMode = 'auto' | 'manual';
+
 /**
  * POST /api/v1/auth/login & POST /api/v1/auth/refresh response
  */
@@ -108,6 +111,20 @@ export interface DeviceControlResponse {
   action?: ControlAction;
 }
 
+/** POST /api/v1/devices/{device_id}/light-mode request body. */
+export interface DeviceLightModeRequest {
+  mode: LightControlMode;
+}
+
+/** POST /api/v1/devices/{device_id}/light-mode response body. */
+export interface DeviceLightModeResponse {
+  status?: string;
+  message?: string;
+  detail?: string;
+  device_id?: string;
+  mode?: LightControlMode;
+}
+
 /**
  * Tách biệt rõ ràng giữa:
  * 1. Trạng thái lệnh mong muốn (Desired Command State - gửi từ UI lên API/MQTT)
@@ -142,6 +159,18 @@ export interface TargetControlState {
    * Trạng thái đọc thực tế từ cuộn Modbus của gateway.
    */
   confirmedHardwareState: 'on' | 'off' | 'unknown';
+}
+
+/** Trạng thái lệnh chọn chế độ đèn trong phiên dashboard hiện tại. */
+export interface LightModeControlState {
+  device_id: string;
+  /** Chế độ đã được backend nhận để publish MQTT (không phải ACK phần cứng). */
+  selectedMode: LightControlMode;
+  requestedMode: LightControlMode | null;
+  dispatchStatus: CommandDispatchStatus;
+  httpStatus: number | null;
+  statusMessage: string;
+  lastCommandSentAt: string | null;
 }
 
 /**

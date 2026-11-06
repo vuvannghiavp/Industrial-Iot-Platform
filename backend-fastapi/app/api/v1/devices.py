@@ -18,6 +18,8 @@ from app.models.entities import Alert, Device, SensorReading
 from app.schemas.device import (
     DeviceControlCommand,
     DeviceControlResult,
+    DeviceLightModeCommand,
+    DeviceLightModeResult,
     DeviceCreate,
     DeviceOut,
     DeviceUpdate,
@@ -152,4 +154,45 @@ def control_device(
         target=command.target,
         action=command.action,
         message="Command accepted and queued for MQTT delivery",
+    )
+
+
+@router.post(
+    "/{device_id}/light-mode",
+    response_model=DeviceLightModeResult,
+    status_code=status.HTTP_202_ACCEPTED,
+    tags=["devices"],
+)
+def set_light_mode(
+    device_id: str,
+    command: DeviceLightModeCommand,
+    request: Request,
+    current_user: CurrentUser,
+    db: Session = Depends(get_db),
+) -> DeviceLightModeResult:
+    """Queue an ESP32 light-mode command (automatic motion sensing or manual)."""
+    device = db.get(Device, device_id)
+    if device is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Device not found")
+    if not device.is_online:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Device is offline; command was not sent",
+        )
+
+    mqtt_service = request.app.state.mqtt
+    if not mqtt_service.publish_command(
+        device,
+        {"target": "light_mode", "mode": command.mode},
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="MQTT service is unavailable",
+        )
+
+    return DeviceLightModeResult(
+        status="accepted",
+        device_id=device.id,
+        mode=command.mode,
+        message="Light mode command accepted and queued for MQTT delivery",
     )

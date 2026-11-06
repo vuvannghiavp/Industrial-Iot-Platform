@@ -124,8 +124,8 @@ Commands use one topic per target, for example
 `home/v1/7/bedroom/esp32-bedroom-01/command/fan`, with
 `{"action":"turn_on","target":"fan"}` as the payload. The gateway subscribes
 only to its configured device's command topics. The ESP32 uses the same
-`command/fan` path with `{"state":"ON"}` or `{"state":"OFF"}`; fan speed is
-sent to `command/fan/speed`.
+`command/fan` path with `{"state":"ON"}` or `{"state":"OFF"}`; its fan control
+is on/off only.
 
 The example bridge is restricted to site `home-01` and gateway
 `pi-gateway-01`. Its AWS MQTT client ID is `pi-gateway-01`; keep that in sync

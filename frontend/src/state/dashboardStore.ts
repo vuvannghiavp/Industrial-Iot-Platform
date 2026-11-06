@@ -5,6 +5,8 @@ import {
   DataSourceMode,
   DeviceItem,
   HistoryInterval,
+  LightControlMode,
+  LightModeControlState,
   SensorReading,
   SensorType,
   TargetControlState,
@@ -54,6 +56,8 @@ export interface DashboardState {
    * - confirmedHardwareState ('unknown' - vì backend chưa có API/ACK xác nhận phần cứng)
    */
   controlStates: Record<string, TargetControlState>;
+  /** Chế độ đèn đã được dashboard yêu cầu cho từng thiết bị trong phiên này. */
+  lightModeStates: Record<string, LightModeControlState>;
 
   alerts: AlertItem[];
   alertsLoading: boolean;
@@ -90,6 +94,10 @@ export function makeControlKey(deviceId: string, target: ControlTarget): string 
   return `${deviceId}::${target}`;
 }
 
+export function makeLightModeKey(deviceId: string): string {
+  return `${deviceId}::light-mode`;
+}
+
 export function createInitialControlState(
   deviceId: string,
   target: ControlTarget
@@ -103,6 +111,19 @@ export function createInitialControlState(
     statusMessage: 'Chưa gửi lệnh điều khiển trong phiên này.',
     lastCommandSentAt: null,
     confirmedHardwareState: 'unknown',
+  };
+}
+
+export function createInitialLightModeState(deviceId: string): LightModeControlState {
+  return {
+    device_id: deviceId,
+    // ESP32 khởi tạo led_auto_mode = false; UI bắt đầu ở Manual cho tới khi người dùng đổi chế độ.
+    selectedMode: 'manual',
+    requestedMode: null,
+    dispatchStatus: 'idle',
+    httpStatus: null,
+    statusMessage: 'Chế độ mặc định: Thủ công. Chọn Tự động để đèn phản hồi theo cảm biến chuyển động.',
+    lastCommandSentAt: null,
   };
 }
 
@@ -140,6 +161,7 @@ export class DashboardStore {
       latestSensorsByDevice: {},
       realtimeTimeline: [],
       controlStates: {},
+      lightModeStates: {},
 
       alerts: [],
       alertsLoading: false,
@@ -329,6 +351,7 @@ export class DashboardStore {
       }
 
       const controlStates: Record<string, TargetControlState> = { ...this.state.controlStates };
+      const lightModeStates: Record<string, LightModeControlState> = { ...this.state.lightModeStates };
       for (const dev of devices) {
         for (const target of CONTROL_TARGETS) {
           const cKey = makeControlKey(dev.id, target);
@@ -342,6 +365,9 @@ export class DashboardStore {
                 : current.confirmedHardwareState,
           };
         }
+        const lightModeKey = makeLightModeKey(dev.id);
+        lightModeStates[lightModeKey] =
+          lightModeStates[lightModeKey] || createInitialLightModeState(dev.id);
       }
 
       const partialError =
@@ -359,6 +385,7 @@ export class DashboardStore {
         latestSensorsByDevice: latestMap,
         realtimeTimeline: timeline,
         controlStates,
+        lightModeStates,
         alerts,
         initialLoading: false,
         dashboardError: partialError,
@@ -691,6 +718,130 @@ export class DashboardStore {
   }
 
   /**
+   * Đổi chế độ của relay đèn ESP32. Khi đang Auto, các nút bật/tắt thủ công
+   * được khóa ở UI và firmware cũng từ chối command/led/control như một lớp bảo vệ thứ hai.
+   */
+  public async sendLightModeCommand(
+    deviceId: string,
+    mode: LightControlMode
+  ): Promise<LightModeControlState> {
+    const modeKey = makeLightModeKey(deviceId);
+    const currentState =
+      this.state.lightModeStates[modeKey] || createInitialLightModeState(deviceId);
+    const device = this.state.devices.find((item) => item.id === deviceId);
+    const modeLabel = mode === 'auto' ? 'Tự động theo chuyển động' : 'Thủ công';
+
+    if (this.state.mode === 'live' && device && !device.is_online) {
+      const offlineState: LightModeControlState = {
+        ...currentState,
+        requestedMode: mode,
+        dispatchStatus: 'error_409',
+        httpStatus: 409,
+        statusMessage: 'Thiết bị đang offline; chưa gửi lệnh đổi chế độ đèn.',
+        lastCommandSentAt: null,
+      };
+      this.patchState({
+        lightModeStates: { ...this.state.lightModeStates, [modeKey]: offlineState },
+      });
+      return offlineState;
+    }
+
+    // Chưa có kênh ACK mode riêng từ ESP32 về WebSocket; không được khóa nút
+    // sau HTTP 202, nếu không người dùng sẽ không thể đổi lại chế độ.
+    if (currentState.dispatchStatus === 'sending') {
+      return currentState;
+    }
+
+    const sendingState: LightModeControlState = {
+      ...currentState,
+      requestedMode: mode,
+      dispatchStatus: 'sending',
+      httpStatus: null,
+      statusMessage: `Đang chuyển đèn sang chế độ ${modeLabel}...`,
+      lastCommandSentAt: new Date().toISOString(),
+    };
+    this.patchState({
+      lightModeStates: { ...this.state.lightModeStates, [modeKey]: sendingState },
+    });
+
+    if (this.state.mode === 'simulation') {
+      await new Promise((resolve) => setTimeout(resolve, 280));
+      if (this.state.simulationFaultMode === 'mqtt_503') {
+        const failed: LightModeControlState = {
+          ...sendingState,
+          dispatchStatus: 'error_503',
+          httpStatus: 503,
+          statusMessage: 'Lỗi 503 (Mô phỏng): MQTT chưa kết nối; chế độ đèn không thay đổi.',
+        };
+        this.patchState({ lightModeStates: { ...this.state.lightModeStates, [modeKey]: failed } });
+        return failed;
+      }
+      if (this.state.simulationFaultMode === 'device_404') {
+        const failed: LightModeControlState = {
+          ...sendingState,
+          dispatchStatus: 'error_404',
+          httpStatus: 404,
+          statusMessage: 'Lỗi 404 (Mô phỏng): không tìm thấy thiết bị để đổi chế độ đèn.',
+        };
+        this.patchState({ lightModeStates: { ...this.state.lightModeStates, [modeKey]: failed } });
+        return failed;
+      }
+      const accepted: LightModeControlState = {
+        ...sendingState,
+        selectedMode: mode,
+        dispatchStatus: 'queued_202',
+        httpStatus: 202,
+        statusMessage: `Đã yêu cầu chế độ ${modeLabel} (HTTP 202 — đang chờ ESP32 xác nhận).`,
+      };
+      this.patchState({ lightModeStates: { ...this.state.lightModeStates, [modeKey]: accepted } });
+      return accepted;
+    }
+
+    try {
+      const result = await this.apiClient.sendLightMode(deviceId, { mode });
+      const accepted: LightModeControlState = {
+        ...sendingState,
+        selectedMode: mode,
+        dispatchStatus: 'queued_202',
+        httpStatus: result.httpStatus,
+        statusMessage: `Đã yêu cầu chế độ ${modeLabel} (HTTP ${result.httpStatus} — đang chờ ESP32 xác nhận).`,
+      };
+      this.patchState({ lightModeStates: { ...this.state.lightModeStates, [modeKey]: accepted } });
+      return accepted;
+    } catch (err) {
+      let dispatchStatus: LightModeControlState['dispatchStatus'] = 'error_network';
+      let httpStatus: number | null = null;
+      let statusMessage = 'Lỗi kết nối mạng khi đổi chế độ đèn. Vui lòng thử lại.';
+      if (err instanceof ApiError) {
+        httpStatus = err.status || null;
+        if (err.status === 401) {
+          dispatchStatus = 'error_401';
+          statusMessage = 'Phiên đăng nhập hết hạn (401). Vui lòng đăng nhập lại.';
+        } else if (err.status === 404) {
+          dispatchStatus = 'error_404';
+          statusMessage = `Lỗi 404: thiết bị "${deviceId}" chưa có trong backend.`;
+        } else if (err.status === 409) {
+          dispatchStatus = 'error_409';
+          statusMessage = 'Thiết bị đang offline; backend không gửi lệnh đổi chế độ.';
+        } else if (err.status === 503) {
+          dispatchStatus = 'error_503';
+          statusMessage = 'Lỗi 503: MQTT phía backend chưa kết nối.';
+        } else {
+          statusMessage = err.message;
+        }
+      }
+      const failed: LightModeControlState = {
+        ...sendingState,
+        dispatchStatus,
+        httpStatus,
+        statusMessage,
+      };
+      this.patchState({ lightModeStates: { ...this.state.lightModeStates, [modeKey]: failed } });
+      return failed;
+    }
+  }
+
+  /**
    * Tải lịch sử cảm biến:
    * GET /api/v1/sensors/history?type={sensor_type}&start_time={unix_seconds}&end_time={unix_seconds}&interval=raw
    */
@@ -907,6 +1058,7 @@ export class DashboardStore {
     };
 
     const controlStates: Record<string, TargetControlState> = {};
+    const lightModeStates: Record<string, LightModeControlState> = {};
     for (const dev of demoDevices) {
       for (const target of CONTROL_TARGETS) {
         controlStates[makeControlKey(dev.id, target)] = createInitialControlState(
@@ -914,6 +1066,7 @@ export class DashboardStore {
           target
         );
       }
+      lightModeStates[makeLightModeKey(dev.id)] = createInitialLightModeState(dev.id);
     }
 
     const timeline: TelemetryChartPoint[] = [];
@@ -971,6 +1124,7 @@ export class DashboardStore {
       latestSensorsByDevice: demoSensors,
       realtimeTimeline: timeline,
       controlStates,
+      lightModeStates,
       alerts: demoAlerts,
       wsStatus: 'connected',
       wsMeta: {

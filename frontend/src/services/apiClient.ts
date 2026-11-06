@@ -3,6 +3,8 @@ import {
   AuthTokens,
   DeviceControlRequest,
   DeviceControlResponse,
+  DeviceLightModeRequest,
+  DeviceLightModeResponse,
   DeviceItem,
   SensorHistoryQuery,
   SensorReading,
@@ -38,6 +40,13 @@ export interface ControlCommandResult {
   hardwareConfirmed: false;
   message: string;
   response?: DeviceControlResponse;
+}
+
+export interface LightModeCommandResult {
+  httpStatus: number;
+  acceptedForMqtt: boolean;
+  message: string;
+  response?: DeviceLightModeResponse;
 }
 
 /**
@@ -399,6 +408,40 @@ export class SmartHomeApiClient {
       acceptedForMqtt: status === 202 || (status >= 200 && status < 300),
       hardwareConfirmed: false,
       message: `Đã gửi lệnh ${actionLabel} ${targetLabel} (HTTP ${status} — Backend đã đưa vào hàng đợi MQTT, đang chờ xác nhận từ thiết bị vật lý).`,
+      response: data,
+    };
+  }
+
+  /**
+   * POST /api/v1/devices/{device_id}/light-mode
+   * JSON: { "mode": "auto" | "manual" }
+   */
+  public async sendLightMode(
+    deviceId: string,
+    request: DeviceLightModeRequest
+  ): Promise<LightModeCommandResult> {
+    if (!deviceId) {
+      throw new ApiError('Thiếu mã thiết bị (device_id) khi đổi chế độ đèn.', 400, 'INVALID_DEVICE');
+    }
+    if (request.mode !== 'auto' && request.mode !== 'manual') {
+      throw new ApiError('Chế độ đèn chỉ hỗ trợ "auto" hoặc "manual".', 400, 'INVALID_LIGHT_MODE');
+    }
+
+    const encodedId = encodeURIComponent(deviceId);
+    const { status, data } = await this.requestWithAuth<DeviceLightModeResponse>(
+      `/api/v1/devices/${encodedId}/light-mode`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mode: request.mode }),
+      }
+    );
+
+    const modeLabel = request.mode === 'auto' ? 'TỰ ĐỘNG theo chuyển động' : 'THỦ CÔNG';
+    return {
+      httpStatus: status,
+      acceptedForMqtt: status === 202 || (status >= 200 && status < 300),
+      message: `Đã gửi yêu cầu chuyển đèn sang chế độ ${modeLabel} (HTTP ${status} — đang chờ ESP32 xác nhận).`,
       response: data,
     };
   }

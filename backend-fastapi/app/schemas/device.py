@@ -45,3 +45,14 @@ class DeviceControlResult(BaseModel):
     target: Literal["fan", "light"]
     action: Literal["turn_on", "turn_off"]
     message: str
+
+
+class DeviceLightModeCommand(BaseModel):
+    mode: Literal["auto", "manual"]
+
+
+class DeviceLightModeResult(BaseModel):
+    status: Literal["accepted"]
+    device_id: str
+    mode: Literal["auto", "manual"]
+    message: str

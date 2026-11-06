@@ -115,7 +115,7 @@ static void add_reading_timestamp(cJSON *reading)
     cJSON_AddStringToObject(reading, "timestamp", timestamp);
 }
 
-static void apply_fan_state(bool fan_on, int speed_percent);
+static void apply_fan_state(bool fan_on);
 void mqtt_data_dispatch(const char *topic, int topic_len,
                         const char *data, int data_len);
 static bool parse_on_off_state(const cJSON *state_item, bool *state)
@@ -184,17 +184,8 @@ static bool parse_command_state(const cJSON *root, bool *state)
     return false;
 }
 
-static void handle_fan_speed(const char *data, int data_len);
-static void publish_fan_speed_raw(int speed_percent);
-
 static void handle_complete_mqtt_message(const char *topic, const char *payload, size_t payload_len)
 {
-    if (is_home_topic(topic, "command/fan/speed"))
-    {
-        handle_fan_speed(payload, (int)payload_len);
-        return;
-    }
-
     cJSON *root = cJSON_ParseWithLength(payload, payload_len);
     if (root == NULL)
     {
@@ -231,7 +222,7 @@ static void handle_complete_mqtt_message(const char *topic, const char *payload,
             cJSON_Delete(root);
             return;
         }
-        apply_fan_state(fan_on, fan_on ? 100 : 0);
+        apply_fan_state(fan_on);
         strcpy(feedback_device, "fan");
         strcpy(feedback_state, fan_on ? "ON" : "OFF");
         ESP_LOGI(TAG, "[FAN SET] Quạt %s", fan_on ? "BẬT" : "TẮT");
@@ -250,238 +241,22 @@ static void handle_complete_mqtt_message(const char *topic, const char *payload,
     cJSON_Delete(root);
 }
 
-static void publish_fan_status(bool fan_on, int speed_percent)
+static void publish_fan_status(bool fan_on)
 {
-    if (speed_percent < 0)
-    {
-        speed_percent = fan_on ? 100 : 0;
-    }
-    if (speed_percent > 100)
-    {
-        speed_percent = 100;
-    }
-    if (speed_percent < 0)
-    {
-        speed_percent = 0;
-    }
-
-    int pwm_value = fan_on ? (speed_percent * 255) / 100 : 0;
     cJSON *root = cJSON_CreateObject();
     cJSON_AddStringToObject(root, "device", "fan");
     cJSON_AddStringToObject(root, "state", fan_on ? "ON" : "OFF");
-    cJSON_AddNumberToObject(root, "speed", speed_percent);
-    cJSON_AddNumberToObject(root, "pwm", pwm_value);
     char *payload = cJSON_PrintUnformatted(root);
     publish_home_topic(client, "state/fan", payload, 1, 1);
     cJSON_Delete(root);
     free(payload);
-
-    publish_fan_speed_raw(speed_percent);
 }
 
-static void publish_fan_speed_raw(int speed_percent)
+static void apply_fan_state(bool fan_on)
 {
-    if (speed_percent < 0)
-    {
-        speed_percent = 0;
-    }
-    if (speed_percent > 100)
-    {
-        speed_percent = 100;
-    }
-
-    char payload[8];
-    snprintf(payload, sizeof(payload), "%d", speed_percent);
-    publish_home_topic(client, "state/fan/speed", payload, 1, 1);
-}
-
-static void apply_fan_state(bool fan_on, int speed_percent)
-{
-    if (speed_percent < 0)
-    {
-        speed_percent = fan_on ? 100 : 0;
-    }
-    if (speed_percent > 100)
-    {
-        speed_percent = 100;
-    }
-    if (speed_percent < 0)
-    {
-        speed_percent = 0;
-    }
-
-    int pwm_value = fan_on ? (speed_percent * 255) / 100 : 0;
     gpio_set_level(RELAY2_GPIO, fan_on ? 1 : 0);
-    ledc_set_duty(PWM_MODE, PWM_CHANNEL, pwm_value);
-    ledc_update_duty(PWM_MODE, PWM_CHANNEL);
     s_equipment_status.fan_state = fan_on;
-    s_equipment_status.fan_speed = fan_on ? speed_percent : 0;
-    publish_fan_status(fan_on, speed_percent);
-}
-
-// HÀM 1: Xử lý tốc độ quạt (fan/speed/set)
-// ================================================================
-static void handle_fan_speed(const char *data, int data_len)
-{
-    cJSON *root = cJSON_ParseWithLength(data, data_len);
-    int speed_percent = -1;
-    int pwm_value = -1;
-
-    if (root == NULL)
-    {
-        // Some MQTT panel widgets may publish a raw number or a quoted string
-        // instead of a JSON object. Accept those forms as a fallback.
-        char raw_payload[16] = {0};
-        int copy_len = data_len < (int)sizeof(raw_payload) - 1 ? data_len : (int)sizeof(raw_payload) - 1;
-        memcpy(raw_payload, data, copy_len);
-        raw_payload[copy_len] = '\0';
-
-        if (raw_payload[0] == '"' && copy_len >= 2)
-        {
-            memmove(raw_payload, raw_payload + 1, copy_len - 2);
-            raw_payload[copy_len - 2] = '\0';
-        }
-
-        char *endptr = NULL;
-        long raw_value = strtol(raw_payload, &endptr, 10);
-        if (endptr != raw_payload && raw_value >= 0)
-        {
-            if (raw_value <= 100)
-            {
-                speed_percent = (int)raw_value;
-                pwm_value = (speed_percent * 255) / 100;
-            }
-            else if (raw_value <= 255)
-            {
-                pwm_value = (int)raw_value;
-                speed_percent = (pwm_value * 100) / 255;
-            }
-            else
-            {
-                pwm_value = 255;
-                speed_percent = 100;
-            }
-        }
-
-        if (speed_percent < 0 && pwm_value < 0)
-        {
-            ESP_LOGE(TAG, "[FAN] Lỗi parse JSON hoặc payload số thô không hợp lệ: %s", raw_payload);
-            return;
-        }
-    }
-    else if (cJSON_IsNumber(root))
-    {
-        speed_percent = root->valueint;
-        if (speed_percent > 100)
-        {
-            speed_percent = 100;
-        }
-        if (speed_percent < 0)
-        {
-            speed_percent = 0;
-        }
-        pwm_value = (speed_percent * 255) / 100;
-    }
-    else if (cJSON_IsString(root) && root->valuestring != NULL)
-    {
-        char *endptr = NULL;
-        long raw_value = strtol(root->valuestring, &endptr, 10);
-        if (endptr != root->valuestring && raw_value >= 0)
-        {
-            if (raw_value <= 100)
-            {
-                speed_percent = (int)raw_value;
-                pwm_value = (speed_percent * 255) / 100;
-            }
-            else if (raw_value <= 255)
-            {
-                pwm_value = (int)raw_value;
-                speed_percent = (pwm_value * 100) / 255;
-            }
-            else
-            {
-                pwm_value = 255;
-                speed_percent = 100;
-            }
-        }
-        else
-        {
-            ESP_LOGE(TAG, "[FAN] Payload chuỗi không hợp lệ: %s", root->valuestring);
-            cJSON_Delete(root);
-            return;
-        }
-    }
-    else
-    {
-        cJSON *speed_item = cJSON_GetObjectItem(root, "speed");
-        cJSON *pwm_item = cJSON_GetObjectItem(root, "pwm");
-
-        bool speed_is_number = cJSON_IsNumber(speed_item);
-        bool speed_is_string = cJSON_IsString(speed_item) && speed_item->valuestring != NULL;
-        bool pwm_is_number = cJSON_IsNumber(pwm_item);
-        bool pwm_is_string = cJSON_IsString(pwm_item) && pwm_item->valuestring != NULL;
-
-        if (!speed_is_number && !speed_is_string && !pwm_is_number && !pwm_is_string)
-        {
-            ESP_LOGW(TAG, "[FAN] Payload thiếu 'speed' hoặc 'pwm'");
-            cJSON_Delete(root);
-            return;
-        }
-
-        if (speed_is_number)
-        {
-            speed_percent = speed_item->valueint;
-        }
-        else if (speed_is_string)
-        {
-            speed_percent = atoi(speed_item->valuestring);
-        }
-
-        if (pwm_is_number)
-        {
-            pwm_value = pwm_item->valueint;
-        }
-        else if (pwm_is_string)
-        {
-            pwm_value = atoi(pwm_item->valuestring);
-        }
-
-        if (pwm_value < 0 && speed_percent >= 0)
-        {
-            if (speed_percent > 100)
-                speed_percent = 100;
-            if (speed_percent < 0)
-                speed_percent = 0;
-            pwm_value = (speed_percent * 255) / 100;
-        }
-        if (pwm_value > 255)
-            pwm_value = 255;
-        if (pwm_value < 0)
-            pwm_value = 0;
-    }
-
-    if (!s_equipment_status.fan_state && speed_percent > 0)
-    {
-        ESP_LOGW(TAG, "[FAN] Slider PWM bị bỏ qua vì quạt đang OFF. Dùng nút bật quạt trước khi chỉnh tốc độ.");
-        speed_percent = 0;
-        pwm_value = 0;
-    }
-
-    apply_fan_state(pwm_value > 0, speed_percent >= 0 ? speed_percent : (pwm_value * 100 / 255));
-
-    ESP_LOGI(TAG, "[FAN] Đã set tốc độ: %d%% (PWM=%d)", speed_percent, pwm_value);
-
-    cJSON *status = cJSON_CreateObject();
-    cJSON_AddNumberToObject(status, "speed", speed_percent);
-    cJSON_AddNumberToObject(status, "pwm", pwm_value);
-    cJSON_AddStringToObject(status, "state", s_equipment_status.fan_state ? "ON" : "OFF");
-    cJSON_AddStringToObject(status, "device", "fan");
-    char *out = cJSON_PrintUnformatted(status);
-    publish_home_topic(client, "state/fan", out, 1, 1);
-    cJSON_free(out);
-    cJSON_Delete(status);
-
-    cJSON_Delete(root);
+    publish_fan_status(fan_on);
 }
 
 // ================================================================
@@ -572,11 +347,7 @@ void mqtt_data_dispatch(const char *topic, int topic_len,
                         const char *data, int data_len)
 {
     (void)topic_len;
-    if (is_home_topic(topic, "command/fan/speed"))
-    {
-        handle_fan_speed(data, data_len);
-    }
-    else if (is_home_topic(topic, "command/led/mode"))
+    if (is_home_topic(topic, "command/led/mode"))
     {
         handle_led_mode_switch(data, data_len);
     }
@@ -604,7 +375,7 @@ void publish_dht22_data(esp_mqtt_client_handle_t client, float temp, float humid
     char *temperature_payload = cJSON_PrintUnformatted(temperature);
     snprintf(suffix, sizeof(suffix), "telemetry/%s/temperature",
              CONFIG_HOME_TEMPERATURE_SENSOR_ID);
-    publish_home_topic(client, suffix, temperature_payload, 1, 0);
+    publish_home_topic(client, suffix, temperature_payload, 0, 0);
     cJSON_Delete(temperature);
     free(temperature_payload);
 
@@ -616,7 +387,7 @@ void publish_dht22_data(esp_mqtt_client_handle_t client, float temp, float humid
     char *humidity_payload = cJSON_PrintUnformatted(humidity_json);
     snprintf(suffix, sizeof(suffix), "telemetry/%s/humidity",
              CONFIG_HOME_HUMIDITY_SENSOR_ID);
-    publish_home_topic(client, suffix, humidity_payload, 1, 0);
+    publish_home_topic(client, suffix, humidity_payload, 0, 0);
     cJSON_Delete(humidity_json);
     free(humidity_payload);
 }
@@ -632,7 +403,7 @@ void publish_lux_data(esp_mqtt_client_handle_t client, float lux)
     char suffix[128];
     snprintf(suffix, sizeof(suffix), "telemetry/%s/illuminance",
              CONFIG_HOME_ILLUMINANCE_SENSOR_ID);
-    publish_home_topic(client, suffix, payload, 1, 0);
+    publish_home_topic(client, suffix, payload, 0, 0);
 
     cJSON_Delete(root);
     free(payload);
@@ -649,7 +420,7 @@ void publish_motion_data(esp_mqtt_client_handle_t client, uint8_t motion_detecte
     char suffix[128];
     snprintf(suffix, sizeof(suffix), "telemetry/%s/occupancy",
              CONFIG_HOME_MOTION_SENSOR_ID);
-    publish_home_topic(client, suffix, payload, 1, 0);
+    publish_home_topic(client, suffix, payload, 0, 0);
 
     cJSON_Delete(root);
     free(payload);
@@ -757,7 +528,7 @@ void mqtt_event_handler(void *handler_args, esp_event_base_t base, int32_t event
             esp_mqtt_client_subscribe(client, command_topic, 1);
         }
         publish_status();
-        publish_fan_status(s_equipment_status.fan_state, s_equipment_status.fan_speed);
+        publish_fan_status(s_equipment_status.fan_state);
         break;
         // Biết MQTT đã mất kết nối, ghi log/xử lý trạng thái
     case MQTT_EVENT_DISCONNECTED:
