@@ -1,11 +1,10 @@
-"""AWS IoT Core subscriber/publisher backed by Paho MQTT's network thread."""
+"""Mosquitto subscriber/publisher backed by Paho MQTT's network thread."""
 from __future__ import annotations
 
 import asyncio
 import json
 import logging
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import Any
 
 import paho.mqtt.client as mqtt
@@ -30,21 +29,16 @@ class MqttService:
         if not self.settings.mqtt_enabled:
             LOG.warning("MQTT integration disabled (MQTT_ENABLED=false)")
             return
-        required_paths = [self.settings.aws_iot_ca_file, self.settings.aws_iot_cert_file, self.settings.aws_iot_key_file]
-        if not self.settings.aws_iot_endpoint or not all(path and Path(path).is_file() for path in required_paths):
-            LOG.error("AWS IoT configuration/certificates missing; MQTT client not started")
+        if not all((self.settings.mqtt_host, self.settings.mqtt_username, self.settings.mqtt_password)):
+            LOG.error("MQTT host or credentials missing; MQTT client not started")
             return
         self.client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="smarthome-fastapi", clean_session=False)
         self.client.reconnect_delay_set(min_delay=1, max_delay=60)
         self.client.on_connect = self._on_connect
         self.client.on_disconnect = self._on_disconnect
         self.client.on_message = self._on_message
-        self.client.tls_set(
-            ca_certs=self.settings.aws_iot_ca_file,
-            certfile=self.settings.aws_iot_cert_file,
-            keyfile=self.settings.aws_iot_key_file,
-        )
-        self.client.connect_async(self.settings.aws_iot_endpoint, self.settings.aws_iot_port, keepalive=60)
+        self.client.username_pw_set(self.settings.mqtt_username, self.settings.mqtt_password)
+        self.client.connect_async(self.settings.mqtt_host, self.settings.mqtt_port, keepalive=self.settings.mqtt_keepalive)
         self.client.loop_start()
 
     def stop(self) -> None:
@@ -54,7 +48,7 @@ class MqttService:
 
     def _on_connect(self, client: mqtt.Client, _userdata: Any, _flags: Any, reason_code: Any, _properties: Any) -> None:
         if reason_code != 0:
-            LOG.error("AWS IoT connection refused: %s", reason_code)
+            LOG.error("MQTT connection refused: %s", reason_code)
             return
         self.connected = True
         gateway_topic = (
@@ -63,11 +57,11 @@ class MqttService:
         )
         client.subscribe(f"{gateway_topic}/telemetry", qos=1)
         client.subscribe(f"{gateway_topic}/alerts", qos=1)
-        LOG.info("Subscribed to AWS IoT telemetry and alerts")
+        LOG.info("Subscribed to MQTT telemetry and alerts")
 
     def _on_disconnect(self, _client: mqtt.Client, _userdata: Any, _disconnect_flags: Any, reason_code: Any, _properties: Any) -> None:
         self.connected = False
-        LOG.warning("AWS IoT disconnected: %s", reason_code)
+        LOG.warning("MQTT disconnected: %s", reason_code)
 
     def _on_message(self, _client: mqtt.Client, _userdata: Any, message: mqtt.MQTTMessage) -> None:
         try:

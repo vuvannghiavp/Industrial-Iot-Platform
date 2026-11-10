@@ -24,8 +24,8 @@ time; the default is one millisecond.
 Telemetry is averaged over ten successful samples and published at QoS 1 to
 `home/v1/<USER_ID>/<ROOM_ID>/<DEVICE_ID>/telemetry/<sensor_id>/<measurement>`
 for local consumers. The gateway also publishes the existing aggregate to
-`smarthome/<SITE_ID>/<GATEWAY_ID>/telemetry` so the current AWS bridge and
-FastAPI consumer keep working during migration. A SQLite outbox retains each
+`smarthome/<SITE_ID>/<GATEWAY_ID>/telemetry` so the VPS bridge and FastAPI
+consumer keep working. A SQLite outbox retains each
 successful sample and aggregate on disk. Ten pending samples are converted
 to one outbox message atomically; that aggregate remains until the local
 broker acknowledges its QoS 1 publish. Set `GATEWAY_OUTBOX_PATH` to a
@@ -59,32 +59,24 @@ updates the device state in PostgreSQL and the dashboard.
 The Mosquitto configuration denies anonymous clients and applies
 `mosquitto.acl`. Copy that ACL to `/etc/mosquitto/acl` and create the password
 file at `/etc/mosquitto/passwd` with users for each home owner (the MQTT
-username equals the backend `USER_ID`), `node_red`, and `aws_bridge`. Set the owner's
-password to the value provisioned on the ESP32 and gateway. Set the
-`aws_bridge` password to the same strong value as
-`local_password` in `mosquitto.conf`; replace its placeholder and restrict
-the config file permissions because Mosquitto bridge credentials are stored
-there in plaintext. Replace the placeholder in the deployed, protected copy
-of the config, not in a version-controlled source file. Keep AWS certificates
-readable only by the Mosquitto service account. The repository includes the
-public AWS IoT certificate at `certs/certificate.pem.crt` and root CA at
-`certs/AmazonRootCA1.pem`. Provision the matching private key separately and
-install it at `/etc/mosquitto/certs/private.pem.key`; never commit or share the
-private key through Git. The bridge uses these files at
-`/etc/mosquitto/certs/certificate.pem.crt` and
-`/etc/mosquitto/certs/private.pem.key`.
-Keep the FastAPI certificate and private key in the separate
-`backend-fastapi/certs/` directory; never reuse or copy the bridge private key
-for the API. The public AWS root CA may be installed for each component
-independently.
+username equals the backend `USER_ID`), `node_red`, and `vps_bridge`.
+`vps_bridge` is the local identity of the bridge and its password must match
+`local_password` in `mosquitto.conf`.
+
+Set `remote_username` and `remote_password` to the VPS gateway credentials
+(`MQTT_GATEWAY_USERNAME` and `MQTT_GATEWAY_PASSWORD`), and set `address` to
+`MQTT_DOMAIN:8883`. The bridge validates the VPS Let's Encrypt certificate
+with `/etc/ssl/certs/ca-certificates.crt`; it no longer uses AWS client
+certificates or a private key. Restrict the deployed Mosquitto configuration
+to the service user because bridge credentials are stored there in plaintext.
 
 For example, create the password file using `mosquitto_passwd -c` for the
 first user and `mosquitto_passwd` for each additional user. Do not commit the
 generated password file or real credentials. The main configuration expects
 the ACL at `/etc/mosquitto/acl`; install `mosquitto.acl` at that path. Add a
-`user <USER_ID>` section for every owner that also lists the existing legacy
-AWS telemetry permission; the `%u` ACL patterns already scope new local
-topics to each owner's matching user ID.
+`user <USER_ID>` section for every owner that needs a local-broker permission;
+the `%u` ACL patterns already scope new local topics to each owner's matching
+user ID.
 
 Set `USER_ID` and `LOCAL_MQTT_PASSWORD` in the gateway process environment.
 For Node-RED cloud commands and the legacy aggregate rule, set
@@ -128,32 +120,24 @@ only to its configured device's command topics. The ESP32 uses the same
 is on/off only.
 
 The example bridge is restricted to site `home-01` and gateway
-`pi-gateway-01`. Its AWS MQTT client ID is `pi-gateway-01`; keep that in sync
-with the certificate policy's `iot:Connect` client ARN. The bridge publishes
-the legacy aggregate telemetry and alerts, plus the new `home/v1` telemetry,
-state, and availability topics to AWS. Update the AWS IoT certificate policy
-to allow publishing `home/v1/*/*/*/telemetry/*/*`,
-`home/v1/*/*/*/state/*`, `home/v1/*/*/*/state/*/*`, and
-`home/v1/*/*/*/availability` before enabling those mappings. The bridge
-continues subscribing only to the legacy gateway command topic. AWS commands arrive locally on
+`pi-gateway-01`. Its bridge client ID is `pi-gateway-01`. The bridge publishes
+the legacy aggregate telemetry and alerts, plus the `home/v1` telemetry, state,
+and availability topics to the VPS. It continues subscribing only to the legacy
+gateway command topic. VPS commands arrive locally on
 `smarthome/home-01/pi-gateway-01/command`; Node-RED validates them and forwards
 them to the matching `home/v1/<USER_ID>/<ROOM_ID>/<DEVICE_ID>/command/<target>`
-topic. The new per-sensor topics are forwarded to AWS, but FastAPI currently
+topic. The new per-sensor topics are forwarded to the VPS, but FastAPI currently
 subscribes to and processes only the legacy aggregate. Update its MQTT
 subscriptions and payload handling separately before relying on the new
 topics in the backend; the legacy aggregate remains available meanwhile.
 
-The AWS IoT policy should grant `iot:Publish` only for the legacy telemetry
-and alerts topics plus the new telemetry, state, and availability topic
-patterns, and `iot:Subscribe`/`iot:Receive` only for the legacy command topic
-and filter. If `SITE_ID` or `GATEWAY_ID` changes in the gateway
-environment, update the bridge topic mappings, local ACL, Node-RED flow, and
-AWS policy together.
+If `SITE_ID` or `GATEWAY_ID` changes in the gateway environment, update the
+bridge topic mappings, local ACL, Node-RED flow, and VPS Mosquitto ACL together.
 
 ## Run
 
 Install the packages in `requirements.txt`, configure the environment above,
-install the Mosquitto config/ACL/certificates at the paths referenced by
+install the Mosquitto config/ACL at the paths referenced by
 `mosquitto.conf`, then run:
 
 ```sh

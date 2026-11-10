@@ -1,0 +1,19 @@
+# Add this file to the Mosquitto configuration on the LOCAL gateway, then
+# replace the values between <...>. It bridges the existing topic tree to VPS.
+# Install CA certificates on the gateway; do not set bridge_insecure true.
+
+connection smarthome-vps
+address <MQTT_DOMAIN>:8883
+remote_username <MQTT_GATEWAY_USERNAME>
+remote_password <MQTT_GATEWAY_PASSWORD>
+bridge_cafile /etc/ssl/certs/ca-certificates.crt
+bridge_tls_version tlsv1.2
+bridge_protocol_version mqttv311
+try_private false
+cleansession false
+notifications false
+start_type automatic
+restart_timeout 5 60
+
+# Preserve the current topic hierarchy and sync telemetry, alerts, and commands.
+topic <MQTT_TOPIC_PREFIX>/# both 1

@@ -1,13 +1,43 @@
 services:
+  # The only service reachable from the Internet. Traefik discovers routes from
+  # labels and obtains/renews TLS certificates through the HTTP-01 challenge.
+  proxy:
+    image: traefik:v3.3
+    container_name: smarthome-proxy
+    restart: unless-stopped
+    command:
+      - --api.dashboard=false
+      - --providers.docker=true
+      - --providers.docker.exposedbydefault=false
+      - --providers.docker.network=smarthome-proxy
+      - --entrypoints.web.address=:80
+      - --entrypoints.websecure.address=:443
+      - --entrypoints.mqtt.address=:8883
+      - --entrypoints.web.http.redirections.entrypoint.to=websecure
+      - --entrypoints.web.http.redirections.entrypoint.scheme=https
+      - --certificatesresolvers.letsencrypt.acme.email=${ACME_EMAIL:?Set ACME_EMAIL in .env}
+      - --certificatesresolvers.letsencrypt.acme.storage=/letsencrypt/acme.json
+      - --certificatesresolvers.letsencrypt.acme.httpchallenge.entrypoint=web
+    ports:
+      - "80:80"
+      - "443:443"
+      - "8883:8883"
+    volumes:
+      # Traefik needs this only to read Docker labels; do not expose the
+      # dashboard or a Docker socket to the public network.
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - traefik-letsencrypt:/letsencrypt
+    networks:
+      - proxy
+
   db:
     image: timescale/timescaledb:latest-pg16
     container_name: smarthome-db
+    restart: unless-stopped
     environment:
       POSTGRES_DB: ${POSTGRES_DB}
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
-    ports:
-      - "5432:5432"
     volumes:
       - smarthome-db-data:/var/lib/postgresql/data
     healthcheck:
@@ -15,25 +45,110 @@ services:
       interval: 5s
       timeout: 5s
       retries: 10
+    networks:
+      - internal
 
   backend:
     build:
       context: .
       dockerfile: Dockerfile
+    image: vuvannnghia/smarthome-backend:latest
     container_name: smarthome-backend
+    restart: unless-stopped
     env_file:
       - .env
     depends_on:
       db:
         condition: service_healthy
+      mosquitto:
+        condition: service_started
     environment:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}
-    ports:
-      - "8000:8000"
+      # Backend reaches Mosquitto over the private Docker network. External
+      # gateways use MQTTS through Traefik on MQTT_DOMAIN:8883.
+      MQTT_HOST: mosquitto
+      MQTT_PORT: 1883
+      MQTT_USERNAME: ${MQTT_BACKEND_USERNAME:?Set MQTT_BACKEND_USERNAME in .env}
+      MQTT_PASSWORD: ${MQTT_BACKEND_PASSWORD:?Set MQTT_BACKEND_PASSWORD in .env}
+    command: sh -c "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000 --proxy-headers"
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - proxy
+      - internal
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.smarthome-api.rule=Host(`${API_DOMAIN:?Set API_DOMAIN in .env}`)
+      - traefik.http.routers.smarthome-api.entrypoints=websecure
+      - traefik.http.routers.smarthome-api.tls=true
+      - traefik.http.routers.smarthome-api.tls.certresolver=letsencrypt
+      - traefik.http.routers.smarthome-api.middlewares=smarthome-security@docker
+      - traefik.http.services.smarthome-api.loadbalancer.server.port=8000
+      - traefik.http.middlewares.smarthome-security.headers.frameDeny=true
+      - traefik.http.middlewares.smarthome-security.headers.contentTypeNosniff=true
+      - traefik.http.middlewares.smarthome-security.headers.referrerPolicy=no-referrer
+      - traefik.http.middlewares.smarthome-security.headers.permissionsPolicy=geolocation=(), microphone=(), camera=()
+      - traefik.http.middlewares.smarthome-security.headers.stsSeconds=31536000
+      - traefik.http.middlewares.smarthome-security.headers.stsIncludeSubdomains=true
+
+  # Generates an htpasswd-compatible password file and topic ACL before the
+  # broker starts. Credentials stay in .env and are never committed.
+  mosquitto-init:
+    image: eclipse-mosquitto:2.0.21
+    container_name: smarthome-mosquitto-init
+    user: "0:0"
+    restart: "no"
+    environment:
+      MQTT_BACKEND_USERNAME: ${MQTT_BACKEND_USERNAME:?Set MQTT_BACKEND_USERNAME in .env}
+      MQTT_BACKEND_PASSWORD: ${MQTT_BACKEND_PASSWORD:?Set MQTT_BACKEND_PASSWORD in .env}
+      MQTT_GATEWAY_USERNAME: ${MQTT_GATEWAY_USERNAME:?Set MQTT_GATEWAY_USERNAME in .env}
+      MQTT_GATEWAY_PASSWORD: ${MQTT_GATEWAY_PASSWORD:?Set MQTT_GATEWAY_PASSWORD in .env}
+      MQTT_TOPIC_PREFIX: ${MQTT_TOPIC_PREFIX:-smarthome}
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        umask 077
+        mkdir -p /mosquitto/auth
+        mosquitto_passwd -b -c /mosquitto/auth/passwordfile "$${MQTT_BACKEND_USERNAME}" "$${MQTT_BACKEND_PASSWORD}"
+        mosquitto_passwd -b /mosquitto/auth/passwordfile "$${MQTT_GATEWAY_USERNAME}" "$${MQTT_GATEWAY_PASSWORD}"
+        cat > /mosquitto/auth/aclfile <<EOF
+        user $${MQTT_BACKEND_USERNAME}
+        topic readwrite $${MQTT_TOPIC_PREFIX}/#
+
+        user $${MQTT_GATEWAY_USERNAME}
+        topic readwrite $${MQTT_TOPIC_PREFIX}/#
+        topic readwrite home/v1/#
+        EOF
+        chown -R 1883:1883 /mosquitto/auth
+        chmod 600 /mosquitto/auth/passwordfile
+        chmod 644 /mosquitto/auth/aclfile
     volumes:
-      - ./:/app
-      - ./certs:/run/secrets/aws:ro
-    command: sh -c "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload"
+      - mosquitto-auth:/mosquitto/auth
+
+  mosquitto:
+    image: eclipse-mosquitto:2.0.21
+    container_name: smarthome-mosquitto
+    restart: unless-stopped
+    depends_on:
+      mosquitto-init:
+        condition: service_completed_successfully
+    volumes:
+      - ./mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+      - mosquitto-auth:/mosquitto/auth:ro
+      - mosquitto-data:/mosquitto/data
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - proxy
+      - internal
+    labels:
+      - traefik.enable=true
+      - traefik.tcp.routers.smarthome-mqtt.rule=HostSNI(`${MQTT_DOMAIN:?Set MQTT_DOMAIN in .env}`)
+      - traefik.tcp.routers.smarthome-mqtt.entrypoints=mqtt
+      - traefik.tcp.routers.smarthome-mqtt.tls=true
+      - traefik.tcp.routers.smarthome-mqtt.tls.certresolver=letsencrypt
+      - traefik.tcp.services.smarthome-mqtt.loadbalancer.server.port=1883
 
   frontend:
     build:
@@ -41,15 +156,37 @@ services:
       dockerfile: Dockerfile
       args:
         # These values are embedded into the Vite bundle during the image build.
-        # Set public cloud endpoints in .env or CI before building for production.
-        VITE_API_BASE_URL: ${FRONTEND_API_BASE_URL:-http://localhost:8000}
-        VITE_WS_BASE_URL: ${FRONTEND_WS_BASE_URL:-}
+        VITE_API_BASE_URL: ${FRONTEND_API_BASE_URL:?Set FRONTEND_API_BASE_URL in .env}
+        VITE_WS_BASE_URL: ${FRONTEND_WS_BASE_URL:?Set FRONTEND_WS_BASE_URL in .env}
     container_name: smarthome-frontend
+    restart: unless-stopped
     depends_on:
       backend:
         condition: service_started
-    ports:
-      - "${FRONTEND_PORT:-8080}:80"
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - proxy
+    labels:
+      - traefik.enable=true
+      - traefik.http.routers.smarthome-app.rule=Host(`${APP_DOMAIN:?Set APP_DOMAIN in .env}`)
+      - traefik.http.routers.smarthome-app.entrypoints=websecure
+      - traefik.http.routers.smarthome-app.tls=true
+      - traefik.http.routers.smarthome-app.tls.certresolver=letsencrypt
+      - traefik.http.routers.smarthome-app.middlewares=smarthome-security@docker
+      - traefik.http.services.smarthome-app.loadbalancer.server.port=80
 
 volumes:
   smarthome-db-data:
+  traefik-letsencrypt:
+  mosquitto-auth:
+  mosquitto-data:
+
+networks:
+  # Shared only by Traefik and the HTTP/MQTT services it forwards to.
+  proxy:
+    name: smarthome-proxy
+  # Database traffic cannot leave this Docker network.
+  internal:
+    name: smarthome-internal
+    internal: true
