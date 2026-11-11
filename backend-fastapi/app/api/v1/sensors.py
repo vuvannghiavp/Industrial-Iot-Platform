@@ -58,12 +58,14 @@ def sensor_history(
             detail="start_time must be earlier than end_time",
         )
 
+    # The dashboard still requests ``light`` as its display category, while
+    # the database stores physical illuminance readings under ``illuminance``.
+    canonical_sensor_type = "illuminance" if sensor_type == "light" else sensor_type
+
     query = (
         db.query(SensorReading)
         .filter(
-            SensorReading.sensor_type.in_(
-                ("light", "illuminance") if sensor_type == "light" else (sensor_type,)
-            ),
+            SensorReading.sensor_type == canonical_sensor_type,
             SensorReading.time >= start,
             SensorReading.time <= end,
         )

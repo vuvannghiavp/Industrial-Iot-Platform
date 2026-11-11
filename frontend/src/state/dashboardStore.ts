@@ -900,8 +900,12 @@ export class DashboardStore {
         interval: nextFilter.interval,
         device_id: this.state.selectedDeviceId === 'all' ? undefined : this.state.selectedDeviceId,
       });
+      const normalizedPoints = points.flatMap((point) => {
+        const sensorType = normalizeSensorType(point.sensor_type);
+        return sensorType ? [{ ...point, sensor_type: sensorType }] : [];
+      });
       this.patchState({
-        historyPoints: points,
+        historyPoints: normalizedPoints,
         historyLoading: false,
         historyError: null,
       });

@@ -53,7 +53,7 @@ OUTBOX_PATH = Path(os.getenv(
 REGISTER_MAP: dict[str, tuple[int, float]] = {
     "temperature": (0, 0.1),
     "humidity": (1, 0.1),
-    "light": (2, 1.0),
+    "illuminance": (2, 1.0),
     "motion": (3, 1.0),
 }
 COIL_MAP = {"fan": 0, "light": 1}
@@ -68,7 +68,7 @@ SENSOR_TOPIC_MAP = {
         "humidity",
         "%",
     ),
-    "light": (
+    "illuminance": (
         os.getenv("ILLUMINANCE_SENSOR_ID", "illuminance-01"),
         "illuminance",
         "lx",
