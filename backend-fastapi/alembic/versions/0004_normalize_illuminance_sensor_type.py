@@ -11,7 +11,7 @@ from alembic import op
 import sqlalchemy as sa
 
 
-revision: str = "0004_normalize_illuminance_sensor_type"
+revision: str = "0004_normalize_illuminance"
 down_revision: Union[str, None] = "0003_add_refresh_token_sessions"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
