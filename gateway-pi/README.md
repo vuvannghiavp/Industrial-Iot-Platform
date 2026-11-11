@@ -66,9 +66,9 @@ username equals the backend `USER_ID`), `node_red`, and `vps_bridge`.
 Set `remote_username` and `remote_password` to the VPS gateway credentials
 (`MQTT_GATEWAY_USERNAME` and `MQTT_GATEWAY_PASSWORD`), and set `address` to
 `MQTT_DOMAIN:8883`. The bridge validates the VPS Let's Encrypt certificate
-with `/etc/ssl/certs/ca-certificates.crt`; it no longer uses AWS client
-certificates or a private key. Restrict the deployed Mosquitto configuration
-to the service user because bridge credentials are stored there in plaintext.
+with `/etc/ssl/certs/ca-certificates.crt`. Restrict the deployed Mosquitto
+configuration to the service user because bridge credentials are stored there
+in plaintext.
 
 For example, create the password file using `mosquitto_passwd -c` for the
 first user and `mosquitto_passwd` for each additional user. Do not commit the

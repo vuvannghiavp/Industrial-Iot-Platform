@@ -7,21 +7,22 @@ khoản hợp lệ cùng xem được trạng thái nhà và điều khiển qu�
 ## 1. Thành phần và đường đi dữ liệu
 
 ```text
-ESP32 / STM32 --MQTT hoặc Modbus--> Raspberry Pi gateway --MQTT--> AWS IoT
-                                                                  |
-Frontend <------ WebSocket / REST <------ FastAPI <--------------+
+ESP32 / STM32 --MQTT hoặc Modbus--> Raspberry Pi gateway --MQTTS--> VPS Mosquitto <--> FastAPI
+                                                                                         ^
+                                                                                         |
+                                                                            Frontend --REST/WebSocket
 ```
 
 - `Device_Esp32/`, `Device_Stm32/`: firmware của thiết bị.
 - `gateway-pi/`: đọc Modbus, thực thi lệnh relay và phát telemetry MQTT.
 - `node-red/`: các luật tự động hiện có, ví dụ bật/tắt quạt theo nhiệt độ.
-- `backend-fastapi/`: đăng nhập, API, database, MQTT cloud và WebSocket.
+- `backend-fastapi/`: đăng nhập, API, database, MQTT broker và WebSocket.
 - `frontend/`: dashboard trình duyệt.
 
 Khi người dùng bấm bật quạt/đèn, lệnh đi theo đường:
 
 ```text
-Frontend -> FastAPI -> AWS IoT -> Mosquitto/Node-RED -> Gateway -> Modbus coil
+Frontend -> FastAPI -> VPS Mosquitto -> Gateway/Node-RED -> Modbus coil
 ```
 
 Lệnh HTTP trả `202 Accepted` chỉ nói rằng backend đã nhận và publish MQTT.
