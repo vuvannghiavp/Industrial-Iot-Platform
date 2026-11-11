@@ -104,7 +104,7 @@ test('1. Luồng Login: gửi x-www-form-urlencoded (username=email, password) v
   assert.equal(tokenStore.getRefreshToken(), 'jwt-refresh-456');
 });
 
-test('2. Luồng tải Devices & Sensors ban đầu và xử lý dữ liệu rỗng (không tự tạo thiết bị giả)', async () => {
+test('2. Luồng tải Devices & Sensors ban đầu, chuẩn hóa illuminance và giữ danh sách thiết bị rỗng', async () => {
   const tokenStore = new TokenStore(new MemoryStorage());
   tokenStore.setTokens({
     access_token: 'valid-token',
@@ -118,7 +118,14 @@ test('2. Luồng tải Devices & Sensors ban đầu và xử lý dữ liệu r�
       return jsonResponse(200, []);
     }
     if (url.endsWith('/api/v1/sensors/latest')) {
-      return jsonResponse(200, []);
+      return jsonResponse(200, [
+        {
+          time: '2026-10-14T03:00:00Z',
+          device_id: 'sensor-01',
+          sensor_type: 'illuminance',
+          value: 240,
+        },
+      ]);
     }
       if (url.endsWith('/api/v1/users/me')) {
       return jsonResponse(200, { email: 'user@smarthome.vn' });
@@ -152,7 +159,11 @@ test('2. Luồng tải Devices & Sensors ban đầu và xử lý dữ liệu r�
   const state = store.getState();
   assert.equal(state.mode, 'live');
   assert.equal(state.devices.length, 0, 'Không được tự bịa thiết bị khi backend trả mảng rỗng');
-  assert.equal(Object.keys(state.latestSensorsByDevice).length, 0);
+  assert.equal(
+    state.latestSensorsByDevice[makeSensorKey('sensor-01', 'light')]?.value,
+    240,
+    'API readings dạng illuminance phải được hiển thị dưới sensor type light'
+  );
   assert.equal(sockets.length, 1, 'Phải kết nối WebSocket sau khi bootstrap');
   assert.equal(sockets[0].url, 'ws://localhost:8000/ws/telemetry');
   assert.deepEqual(sockets[0].protocols, ['bearer', 'valid-token']);
@@ -209,7 +220,7 @@ test('3. Luồng WebSocket: gửi ping duy trì loop, cập nhật telemetry the
       values: {
         temperature: 26.4,
         humidity: 62,
-        light: 240,
+        illuminance: 240,
         motion: 1,
       },
       actuators: { fan: true, light: false },

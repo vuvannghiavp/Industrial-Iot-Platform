@@ -61,7 +61,9 @@ def sensor_history(
     query = (
         db.query(SensorReading)
         .filter(
-            SensorReading.sensor_type == sensor_type,
+            SensorReading.sensor_type.in_(
+                ("light", "illuminance") if sensor_type == "light" else (sensor_type,)
+            ),
             SensorReading.time >= start,
             SensorReading.time <= end,
         )

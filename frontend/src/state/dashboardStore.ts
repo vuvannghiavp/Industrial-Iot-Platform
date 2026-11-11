@@ -86,6 +86,11 @@ export type StateListener = (state: DashboardState) => void;
 const SENSOR_TYPES: SensorType[] = ['temperature', 'humidity', 'motion', 'light'];
 const CONTROL_TARGETS: ControlTarget[] = ['fan', 'light'];
 
+function normalizeSensorType(sensorType: string): SensorType | null {
+  if (sensorType === 'illuminance') return 'light';
+  return SENSOR_TYPES.find((type) => type === sensorType) || null;
+}
+
 export function makeSensorKey(deviceId: string, sensorType: SensorType): string {
   return `${deviceId}::${sensorType}`;
 }
@@ -340,12 +345,21 @@ export class DashboardStore {
       const alerts = alertsResult.status === 'fulfilled' ? alertsResult.value : [];
 
       const latestMap: Record<string, SensorReading> = {};
+      const normalizedReadings: SensorReading[] = [];
       for (const item of latestSensors) {
         if (item && item.device_id && item.sensor_type) {
-          const key = makeSensorKey(item.device_id, item.sensor_type);
+          const sensorType = normalizeSensorType(item.sensor_type);
+          if (!sensorType) continue;
+          const normalizedItem =
+            item.sensor_type === sensorType ? item : { ...item, sensor_type: sensorType };
+          normalizedReadings.push(normalizedItem);
+          const key = makeSensorKey(item.device_id, sensorType);
           const existing = latestMap[key];
-          if (!existing || new Date(item.time).getTime() >= new Date(existing.time).getTime()) {
-            latestMap[key] = item;
+          if (
+            !existing ||
+            new Date(normalizedItem.time).getTime() >= new Date(existing.time).getTime()
+          ) {
+            latestMap[key] = normalizedItem;
           }
         }
       }
@@ -377,7 +391,7 @@ export class DashboardStore {
           ? `Lỗi tải dữ liệu cảm biến: ${(latestSensorsResult.reason as Error)?.message}`
           : null;
 
-      const timeline = this.buildInitialTimelineFromReadings(latestSensors);
+      const timeline = this.buildInitialTimelineFromReadings(normalizedReadings);
 
       this.patchState({
         user,
@@ -416,7 +430,10 @@ export class DashboardStore {
 
     const updatedSensors = { ...this.state.latestSensorsByDevice };
     for (const sType of SENSOR_TYPES) {
-      const rawVal = payload.values?.[sType];
+      const rawVal =
+        sType === 'light'
+          ? payload.values?.light ?? payload.values?.illuminance
+          : payload.values?.[sType];
       if (typeof rawVal === 'number' && !Number.isNaN(rawVal)) {
         const key = makeSensorKey(deviceId, sType);
         updatedSensors[key] = {

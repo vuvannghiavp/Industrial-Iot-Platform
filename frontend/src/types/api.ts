@@ -180,7 +180,7 @@ export interface WsTelemetryPayload {
   device_id: string;
   gateway_id: string;
   timestamp: string;
-  values: Partial<Record<SensorType, number>>;
+  values: Partial<Record<SensorType | 'illuminance', number>>;
   actuators?: Partial<Record<ControlTarget, boolean>>;
 }
 

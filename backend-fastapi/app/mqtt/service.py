@@ -87,6 +87,11 @@ class MqttService:
         values = payload.get("values")
         if not isinstance(values, dict):
             raise ValueError("Telemetry values must be an object")
+        values = dict(values)
+        if "illuminance" in values:
+            values.setdefault("light", values["illuminance"])
+            del values["illuminance"]
+            payload["values"] = values
         actuators = payload.get("actuators", {})
         if not isinstance(actuators, dict):
             raise ValueError("Telemetry actuators must be an object")
