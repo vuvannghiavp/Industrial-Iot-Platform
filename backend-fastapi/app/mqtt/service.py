@@ -12,9 +12,42 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 
 from app.core.config import Settings, get_settings
 from app.core.database import SessionLocal
-from app.models import Alert, Device, SensorReading
+from app.models import Alert, Device, DeviceCommand, SensorReading
+from app.schemas.telemetry import AlertPayload, EspStatePayload, TelemetryPayload
 
 LOG = logging.getLogger(__name__)
+
+
+def parse_home_state_topic(topic: str) -> tuple[str, str]:
+    """Return ``(device_id, state_path)`` for a validated home state topic."""
+    parts = topic.split("/")
+    if (
+        len(parts) < 7
+        or parts[0] != "home"
+        or parts[1] != "v1"
+        or parts[5] != "state"
+        or not all(parts[index] for index in (2, 3, 4))
+    ):
+        raise ValueError("Invalid home state topic")
+    state_path = "/".join(parts[6:])
+    if state_path not in {"fan", "led", "led/control", "led/mode"}:
+        raise ValueError("Unsupported ESP state topic")
+    return parts[4], state_path
+
+
+def coerce_switch_state(payload: dict[str, Any]) -> bool | None:
+    value = payload.get("value", payload.get("state"))
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int) and value in (0, 1):
+        return bool(value)
+    if isinstance(value, str):
+        normalized = value.strip().lower()
+        if normalized in {"on", "true", "1"}:
+            return True
+        if normalized in {"off", "false", "0"}:
+            return False
+    return None
 
 
 class MqttService:
@@ -57,7 +90,8 @@ class MqttService:
         )
         client.subscribe(f"{gateway_topic}/telemetry", qos=1)
         client.subscribe(f"{gateway_topic}/alerts", qos=1)
-        LOG.info("Subscribed to MQTT telemetry and alerts")
+        client.subscribe("home/v1/+/+/+/state/#", qos=1)
+        LOG.info("Subscribed to MQTT telemetry, alerts, and ESP32 state ACKs")
 
     def _on_disconnect(self, _client: mqtt.Client, _userdata: Any, _disconnect_flags: Any, reason_code: Any, _properties: Any) -> None:
         self.connected = False
@@ -65,12 +99,22 @@ class MqttService:
 
     def _on_message(self, _client: mqtt.Client, _userdata: Any, message: mqtt.MQTTMessage) -> None:
         try:
-            payload = json.loads(message.payload.decode("utf-8"))
             topic = message.topic
             if topic.endswith("/telemetry"):
+                payload = TelemetryPayload.model_validate_json(message.payload).model_dump(
+                    mode="json", exclude_none=True
+                )
                 event = self._store_telemetry(payload)
             elif topic.endswith("/alerts"):
+                payload = AlertPayload.model_validate_json(message.payload).model_dump(
+                    mode="json", exclude_none=True
+                )
                 event = self._store_alert(payload)
+            elif topic.startswith("home/v1/") and "/state/" in topic:
+                payload = EspStatePayload.model_validate_json(message.payload).model_dump(
+                    mode="json", exclude_none=True
+                )
+                event = self._store_esp_state(topic, payload)
             else:
                 return
             asyncio.run_coroutine_threadsafe(self.websocket_manager.broadcast(event), self.event_loop)
@@ -132,8 +176,83 @@ class MqttService:
                         ]
                     )
                 )
+            command_id = payload.get("command_id")
+            command_status = payload.get("command_status")
+            if command_id and command_status:
+                command = db.get(DeviceCommand, command_id)
+                if (
+                    command is not None
+                    and command.device_id == device_id
+                    and command.status == "accepted"
+                ):
+                    command.status = command_status
+                    command.error = payload.get("command_error")
+                    command.completed_at = datetime.now(UTC)
             db.commit()
         return {"event": "telemetry", "data": payload}
+
+    def _store_esp_state(self, topic: str, payload: dict[str, Any]) -> dict[str, Any]:
+        device_id, state_path = parse_home_state_topic(topic)
+        raw_time = payload.get("timestamp")
+        measured_at = (
+            datetime.fromisoformat(raw_time.replace("Z", "+00:00"))
+            if raw_time
+            else datetime.now(UTC)
+        )
+        if measured_at.tzinfo is None:
+            measured_at = measured_at.replace(tzinfo=UTC)
+
+        expected_target = "fan" if state_path == "fan" else "light"
+        if state_path == "led/mode":
+            expected_target = "light_mode"
+        actual_state = coerce_switch_state(payload)
+        actuators: dict[str, bool] = {}
+        if actual_state is not None and expected_target in {"fan", "light"}:
+            actuators[expected_target] = actual_state
+
+        command_id = payload.get("command_id")
+        command_status = payload.get("command_status")
+        with SessionLocal() as db:
+            device = db.get(Device, device_id)
+            if device is None:
+                device = Device(
+                    id=device_id,
+                    gateway_id=self.settings.mqtt_gateway_id,
+                    name=device_id,
+                    kind="esp32",
+                )
+                db.add(device)
+            device.is_online = True
+            device.last_seen_at = measured_at
+            if "fan" in actuators:
+                device.fan_state = actuators["fan"]
+            if "light" in actuators:
+                device.light_state = actuators["light"]
+
+            if command_id and command_status:
+                command = db.get(DeviceCommand, command_id)
+                if (
+                    command is not None
+                    and command.device_id == device_id
+                    and command.target == expected_target
+                    and command.status == "accepted"
+                ):
+                    command.status = command_status
+                    command.error = payload.get("command_error")
+                    command.completed_at = datetime.now(UTC)
+            db.commit()
+
+        event_data: dict[str, Any] = {
+            "device_id": device_id,
+            "gateway_id": self.settings.mqtt_gateway_id,
+            "timestamp": measured_at.isoformat(),
+            "values": {},
+            "actuators": actuators,
+        }
+        for key in ("command_id", "command_status", "command_error", "mode", "auto_mode"):
+            if key in payload:
+                event_data[key] = payload[key]
+        return {"event": "telemetry", "data": event_data}
 
     def _store_alert(self, payload: dict[str, Any]) -> dict[str, Any]:
         with SessionLocal() as db:

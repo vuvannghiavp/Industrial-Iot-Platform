@@ -22,9 +22,9 @@ from sqlalchemy import text, update
 from app.api.v1.api import api_router
 from app.api import websocket as ws_router
 from app.core.config import get_settings
-from app.core.database import SessionLocal, create_tables, engine
+from app.core.database import SessionLocal, engine
 from app.core.security import hash_password
-from app.models import Device, User
+from app.models import Device, DeviceCommand, User
 from app.mqtt import MqttService
 
 logger = logging.getLogger(__name__)
@@ -64,44 +64,8 @@ class WebSocketManager:
             self.disconnect(connection)
 
 
-def initialize_database() -> None:
-    """Initialize DB schema. In production this is handled by Alembic migrations."""
-    create_tables()
-    with engine.begin() as connection:
-        connection.execute(text("CREATE SEQUENCE IF NOT EXISTS sensor_readings_id_seq"))
-        connection.execute(text("ALTER SEQUENCE sensor_readings_id_seq OWNED BY sensor_readings.id"))
-        connection.execute(text(
-            "ALTER TABLE sensor_readings ALTER COLUMN id "
-            "SET DEFAULT nextval('sensor_readings_id_seq')"
-        ))
-        connection.execute(text(
-            "SELECT setval('sensor_readings_id_seq', "
-            "GREATEST(COALESCE(MAX(id), 0), "
-            "(SELECT last_value FROM sensor_readings_id_seq)), true) "
-            "FROM sensor_readings"
-        ))
-        connection.execute(text(
-            "CREATE UNIQUE INDEX IF NOT EXISTS uq_sensor_reading_device_time_type "
-            "ON sensor_readings (time, device_id, sensor_type)"
-        ))
-        connection.execute(text(
-            "ALTER TABLE devices ADD COLUMN IF NOT EXISTS fan_state BOOLEAN"
-        ))
-        connection.execute(text(
-            "ALTER TABLE devices ADD COLUMN IF NOT EXISTS light_state BOOLEAN"
-        ))
-        connection.execute(text(
-            "ALTER TABLE users ADD COLUMN IF NOT EXISTS token_version INTEGER NOT NULL DEFAULT 0"
-        ))
-    try:
-        with engine.begin() as connection:
-            connection.execute(text("CREATE EXTENSION IF NOT EXISTS timescaledb"))
-            connection.execute(text(
-                "SELECT create_hypertable('sensor_readings', by_range('time'), if_not_exists => TRUE)"
-            ))
-    except Exception:
-        logger.warning("Timescale hypertable initialization skipped", exc_info=True)
-
+def bootstrap_admin() -> None:
+    """Create the initial admin after Alembic has established the schema."""
     settings = get_settings()
     if settings.bootstrap_admin_email and settings.bootstrap_admin_password:
         with SessionLocal() as db:
@@ -141,6 +105,28 @@ def mark_stale_devices_offline(timeout_seconds: int) -> list[dict[str, object]]:
     ]
 
 
+def mark_stale_commands_timed_out(timeout_seconds: int) -> list[dict[str, object]]:
+    now = datetime.now(UTC)
+    cutoff = now - timedelta(seconds=timeout_seconds)
+    statement = (
+        update(DeviceCommand)
+        .where(
+            DeviceCommand.status == "accepted",
+            DeviceCommand.created_at < cutoff,
+        )
+        .values(
+            status="timed_out",
+            error="No hardware confirmation before the command deadline",
+            completed_at=now,
+        )
+        .returning(DeviceCommand.id, DeviceCommand.device_id, DeviceCommand.status)
+    )
+    with SessionLocal() as db:
+        commands = [dict(row) for row in db.execute(statement).mappings()]
+        db.commit()
+    return commands
+
+
 async def monitor_device_status(app: FastAPI) -> None:
     settings = get_settings()
     while True:
@@ -151,6 +137,13 @@ async def monitor_device_status(app: FastAPI) -> None:
             for device in stale_devices:
                 await app.state.websocket_manager.broadcast(
                     {"event": "device_status", "data": device}
+                )
+            timed_out_commands = await asyncio.to_thread(
+                mark_stale_commands_timed_out, settings.command_timeout_seconds
+            )
+            for command in timed_out_commands:
+                await app.state.websocket_manager.broadcast(
+                    {"event": "command_status", "data": command}
                 )
         except Exception:
             logger.exception("Device offline check failed")
@@ -168,7 +161,7 @@ async def add_request_id(request: Request, call_next):
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    initialize_database()
+    bootstrap_admin()
     app.state.websocket_manager = WebSocketManager()
     app.state.mqtt = MqttService(app.state.websocket_manager, asyncio.get_running_loop())
     app.state.mqtt.start()
@@ -229,6 +222,23 @@ app.include_router(api_router, prefix="/api/v1")
 app.include_router(ws_router.router)
 
 
-@app.get("/health", tags=["operations"])
-def health() -> dict[str, str]:
+@app.get("/health/live", tags=["operations"])
+def liveness() -> dict[str, str]:
     return {"status": "ok"}
+
+
+@app.get("/health/ready", tags=["operations"])
+def readiness(request: Request) -> dict[str, str]:
+    try:
+        with engine.connect() as connection:
+            connection.execute(text("SELECT 1"))
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail="Database is unavailable") from exc
+    if get_settings().mqtt_enabled and not request.app.state.mqtt.connected:
+        raise HTTPException(status_code=503, detail="MQTT is unavailable")
+    return {"status": "ready"}
+
+
+@app.get("/health", tags=["operations"], include_in_schema=False)
+def health_alias(request: Request) -> dict[str, str]:
+    return readiness(request)

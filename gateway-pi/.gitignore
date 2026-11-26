@@ -8,5 +8,3 @@ passwd
 certs/*
 *.pem
 *.key
-!certs/AmazonRootCA1.pem
-!certs/certificate.pem.crt

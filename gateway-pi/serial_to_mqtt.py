@@ -340,7 +340,16 @@ class GatewayCollector:
             if device_id is not None and device_id != DEVICE_ID:
                 LOG.warning("Ignoring command for another device: %s", device_id)
                 return
-            self.commands.put_nowait({"action": action, "target": target})
+            command_id = payload.get("command_id")
+            if command_id is not None and not (
+                isinstance(command_id, str)
+                and len(command_id) == 32
+                and all(character in "0123456789abcdef" for character in command_id)
+            ):
+                raise ValueError("Command ID must be a 32-character lowercase hex value")
+            self.commands.put_nowait(
+                {"action": action, "target": target, "command_id": command_id or ""}
+            )
         except queue.Full:
             LOG.error("Command queue is full; command on %s was rejected", message.topic)
         except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
@@ -375,7 +384,14 @@ class GatewayCollector:
             return None
         return {target: bool(response.bits[address]) for target, address in COIL_MAP.items()}
 
-    def publish_actuator_states(self, states: dict[str, bool]) -> bool:
+    def publish_actuator_states(
+        self,
+        states: dict[str, bool],
+        *,
+        command_id: str | None = None,
+        command_status: str | None = None,
+        command_error: str | None = None,
+    ) -> bool:
         payload = {
             "message_id": str(uuid.uuid4()),
             "site_id": SITE_ID,
@@ -385,6 +401,12 @@ class GatewayCollector:
             "values": {},
             "actuators": states,
         }
+        if command_id is not None:
+            payload["command_id"] = command_id
+        if command_status is not None:
+            payload["command_status"] = command_status
+        if command_error is not None:
+            payload["command_error"] = command_error
         timestamp = payload["timestamp"]
         local_messages = [
             (
@@ -409,7 +431,13 @@ class GatewayCollector:
         except sqlite3.Error:
             LOG.exception("Could not persist actuator state; it will be retried on the next poll")
             return False
-        LOG.info("Queued confirmed actuator states for %s: %s", DEVICE_ID, states)
+        LOG.info(
+            "Queued actuator states for %s (command=%s, status=%s): %s",
+            DEVICE_ID,
+            command_id,
+            command_status,
+            states,
+        )
         return True
 
     def publish_average(self) -> None:
@@ -492,20 +520,46 @@ class GatewayCollector:
     def handle_command(self, command: dict[str, str]) -> None:
         address = COIL_MAP[command["target"]]
         value = command["action"] == "turn_on"
-        response = self.modbus.write_coil(
-            address=address,
-            value=value,
-            device_id=SLAVE_ID,
-        )
+        command_id = command["command_id"] or None
+        try:
+            response = self.modbus.write_coil(
+                address=address,
+                value=value,
+                device_id=SLAVE_ID,
+            )
+        except (OSError, RuntimeError, ModbusException) as exc:
+            self.publish_actuator_states(
+                self.actuator_states,
+                command_id=command_id,
+                command_status="failed",
+                command_error=str(exc)[:500],
+            )
+            raise
         if response.isError():
             LOG.error("Modbus command failed for %s: %s", command["target"], response)
+            self.publish_actuator_states(
+                self.actuator_states,
+                command_id=command_id,
+                command_status="failed",
+                command_error=str(response)[:500],
+            )
             return
         LOG.info("Executed %s for %s on Modbus coil %s", command["action"], command["target"], address)
         states = self.read_actuator_states()
         if states is None:
             LOG.error("Could not confirm actuator state after command for %s", command["target"])
+            self.publish_actuator_states(
+                self.actuator_states,
+                command_id=command_id,
+                command_status="failed",
+                command_error="Could not read back actuator state",
+            )
             return
-        if self.publish_actuator_states(states):
+        if self.publish_actuator_states(
+            states,
+            command_id=command_id,
+            command_status="confirmed",
+        ):
             self.actuator_states = states
 
     def run(self) -> None:

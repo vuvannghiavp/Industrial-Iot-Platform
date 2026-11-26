@@ -1,6 +1,7 @@
 import {
   AlertItem,
   WsConnectionStatus,
+  WsCommandStatusPayload,
   WsDeviceStatusPayload,
   WsTelemetryPayload,
 } from '../types/api';
@@ -24,6 +25,7 @@ export interface WsClientCallbacks {
   onTelemetry?: (payload: WsTelemetryPayload) => void;
   onAlert?: (alert: AlertItem) => void;
   onDeviceStatus?: (status: WsDeviceStatusPayload) => void;
+  onCommandStatus?: (status: WsCommandStatusPayload) => void;
 }
 
 export interface WsStatusMetadata {
@@ -278,6 +280,11 @@ export class TelemetryWebSocketClient {
           timestamp: typeof data.timestamp === 'string' ? data.timestamp : new Date().toISOString(),
           values: data.values,
           actuators: data.actuators,
+          command_id: data.command_id,
+          command_status: data.command_status,
+          command_error: data.command_error,
+          mode: data.mode,
+          auto_mode: data.auto_mode,
         });
       }
       return;
@@ -309,6 +316,18 @@ export class TelemetryWebSocketClient {
           is_online: data.is_online,
           last_seen_at: data.last_seen_at,
         });
+      }
+      return;
+    }
+
+    if (parsed.event === 'command_status' && parsed.data && typeof parsed.data === 'object') {
+      const data = parsed.data as Partial<WsCommandStatusPayload>;
+      if (
+        typeof data.id === 'string' &&
+        typeof data.device_id === 'string' &&
+        (data.status === 'confirmed' || data.status === 'failed' || data.status === 'timed_out')
+      ) {
+        this.callbacks.onCommandStatus?.(data as WsCommandStatusPayload);
       }
     }
   }

@@ -2,7 +2,7 @@
 Database layer.
 
 SQLAlchemy 2.0 sync engine, session factory, and Base class.
-Production MUST use Alembic migrations — create_all() is only for local dev.
+Alembic migrations are the only supported way to create or change the schema.
 """
 
 from collections.abc import Generator
@@ -42,12 +42,3 @@ def get_db() -> Generator[Session, None, None]:
         yield db
     finally:
         db.close()
-
-
-def create_tables() -> None:
-    """
-    Create all tables from SQLAlchemy models.
-
-    WARNING: Only for local development. Production must use `alembic upgrade head`.
-    """
-    Base.metadata.create_all(bind=engine)

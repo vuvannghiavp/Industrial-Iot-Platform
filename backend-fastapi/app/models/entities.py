@@ -64,6 +64,36 @@ class Device(Base):
     light_state: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
 
 
+class DeviceCommand(Base):
+    """Auditable lifecycle of a command sent to a physical device."""
+
+    __tablename__ = "device_commands"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('accepted', 'confirmed', 'failed', 'timed_out')",
+            name="ck_device_commands_valid_status",
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    device_id: Mapped[str] = mapped_column(
+        ForeignKey("devices.id", ondelete="CASCADE"), index=True
+    )
+    requested_by: Mapped[int | None] = mapped_column(
+        ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    target: Mapped[str] = mapped_column(String(30))
+    action: Mapped[str] = mapped_column(String(30))
+    status: Mapped[str] = mapped_column(String(20), default="accepted", index=True)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), index=True
+    )
+    completed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+
 class SensorReading(Base):
     __tablename__ = "sensor_readings"
     __table_args__ = (

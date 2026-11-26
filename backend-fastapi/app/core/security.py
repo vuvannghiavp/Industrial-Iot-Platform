@@ -6,7 +6,7 @@ Security utilities.
 """
 
 from datetime import UTC, datetime, timedelta
-from typing import Any, Dict, Union
+from typing import Any, Dict
 
 import jwt
 from fastapi import HTTPException, status

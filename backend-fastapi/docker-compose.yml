@@ -42,7 +42,7 @@ services:
       - traefik.http.middlewares.smarthome-security.headers.stsIncludeSubdomains=true
 
   db:
-    image: timescale/timescaledb:latest-pg16
+    image: timescale/timescaledb:2.17.2-pg16
     container_name: smarthome-db
     # DBeaver reaches this only through an SSH tunnel to the VPS. Binding to
     # loopback prevents direct connections from the public Internet.
@@ -71,7 +71,7 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    image: vuvannnghia/smarthome-backend:v4
+    image: vuvannnghia/smarthome-backend:v3
     container_name: smarthome-backend
     restart: unless-stopped
     env_file:
@@ -90,6 +90,12 @@ services:
       MQTT_USERNAME: ${MQTT_BACKEND_USERNAME:?Set MQTT_BACKEND_USERNAME in .env}
       MQTT_PASSWORD: ${MQTT_BACKEND_PASSWORD:?Set MQTT_BACKEND_PASSWORD in .env}
     command: sh -c "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000 --proxy-headers"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=3)"]
+      interval: 15s
+      timeout: 5s
+      start_period: 20s
+      retries: 5
     security_opt:
       - no-new-privileges:true
     networks:
@@ -128,6 +134,7 @@ services:
         cat > /mosquitto/auth/aclfile <<EOF
         user $${MQTT_BACKEND_USERNAME}
         topic readwrite $${MQTT_TOPIC_PREFIX}/#
+        topic read home/v1/+/+/+/state/#
 
         user $${MQTT_GATEWAY_USERNAME}
         topic readwrite $${MQTT_TOPIC_PREFIX}/#
@@ -176,7 +183,7 @@ services:
     restart: unless-stopped
     depends_on:
       backend:
-        condition: service_started
+        condition: service_healthy
     security_opt:
       - no-new-privileges:true
     networks:

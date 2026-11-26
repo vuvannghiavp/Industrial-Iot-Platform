@@ -1,133 +1,86 @@
-# Backend FastAPI — Enterprise Base
+# Backend FastAPI
 
-Smart Home IoT Platform backend service. Built with **FastAPI + SQLAlchemy 2.0 + Alembic + PostgreSQL/TimescaleDB**.
+Backend của Smart Home IoT Platform, sử dụng FastAPI, SQLAlchemy 2, Alembic,
+PostgreSQL/TimescaleDB, Mosquitto và WebSocket.
 
-## Cấu trúc thư mục (Enterprise Layered)
+## Cấu trúc
 
-```
-backend-fastapi/
-├── app/
-│   ├── __init__.py
-│   ├── main.py                 # FastAPI app factory, middleware, exception handlers
-│   ├── api/
-│   │   ├── __init__.py
-│   │   ├── deps.py             # Dependencies: get_db, get_current_user
-│   │   └── v1/
-│   │       ├── __init__.py
-│   │       ├── api.py          # Router aggregator
-│   │       ├── auth.py         # Login / register
-│   │       ├── users.py        # User profile
-│   │       └── devices.py      # Device CRUD
-│   ├── core/
-│   │   ├── __init__.py
-│   │   ├── config.py           # Pydantic settings (.env)
-│   │   ├── database.py         # SQLAlchemy engine, session, Base
-│   │   └── security.py         # JWT, Argon2 password hashing
-│   ├── models/
-│   │   ├── __init__.py
-│   │   └── entities.py         # SQLAlchemy models (User, Device, SensorReading, Alert)
-│   ├── schemas/
-│   │   ├── __init__.py
-│   │   ├── user.py             # Pydantic user schemas
-│   │   ├── token.py            # Pydantic token schemas
-│   │   └── device.py           # Pydantic device schemas
-│   ├── mqtt/
-│   │   └── ...                 # MQTT service (IoT gateway)
-│   └── main.py
-├── alembic.ini                 # Alembic configuration
-├── alembic/
-│   ├── env.py                  # Alembic env (connects to SQLAlchemy Base)
-│   └── versions/
-│       └── 0001_init_baseline.py
-├── db/
-│   └── seeds/
-│       ├── 01_roles_and_admin.sql
-│       └── README.md
-├── Dockerfile                  # Multi-stage build
-├── docker-compose.yml          # PostgreSQL + Backend
-├── Makefile                    # Common dev commands
-├── .env.example                # Copy to .env before running
-├── .env                        # Local secrets (gitignored)
-├── requirements.txt            # Python dependencies
-└── README.md
+```text
+app/
+├── api/v1/       # REST auth, users, devices, commands, sensors, alerts
+├── api/websocket.py
+├── core/         # settings, database, JWT/Argon2
+├── models/       # SQLAlchemy entities
+├── mqtt/         # MQTT ingest, command publish, WebSocket fan-out
+├── schemas/      # Pydantic request/response và MQTT validation
+└── main.py       # lifespan, offline/command monitor, health endpoints
+alembic/          # nguồn duy nhất quản lý database schema
+tests/            # unit tests validation và contracts
 ```
 
-## Quy trình phát triển (Enterprise Workflow)
+## Chạy local
 
-### 1. Cài đặt môi trường
 ```powershell
-# Tạo .venv và cài thư viện
-make install
-
-# Hoặc thủ công:
 python -m venv .venv
-.venv\Scripts\Activate.ps1
-pip install -r requirements.txt
-```
-
-### 2. Cấu hình biến môi trường
-```powershell
-# Copy file mẫu
-copy .env.example .env
-# Sửa .env với các giá trị thực (JWT_SECRET, DATABASE_URL, ...)
-```
-
-### 3. Chạy PostgreSQL (Docker)
-```powershell
-docker-compose up -d db
-```
-
-### 4. Chạy migration (tạo bảng)
-```powershell
-make migrate
-# Hoặc:
+.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
+Copy-Item .env.example .env
+# Thay toàn bộ password/secret/domain mẫu trong .env trước khi chạy.
 .venv\Scripts\alembic.exe upgrade head
-```
-
-### 5. Chạy seed dữ liệu (idempotent)
-```powershell
-# Mở DBeaver hoặc psql, chạy:
-db\seeds\01_roles_and_admin.sql
-```
-
-### 6. Khởi động backend
-```powershell
-make run
-# Hoặc:
 .venv\Scripts\uvicorn.exe app.main:app --host 127.0.0.1 --port 8000 --reload
 ```
 
-Truy cập API docs: `http://127.0.0.1:8000/docs`
+OpenAPI: `http://127.0.0.1:8000/docs`.
 
-## Thay đổi schema (Migration)
+Alembic là nguồn duy nhất được phép thay đổi schema. Ứng dụng không gọi
+`create_all()` hoặc tự chạy DDL khi startup.
 
-Khi sửa model trong `app/models/entities.py`:
+## Chạy bằng Docker Compose
 
 ```powershell
-# 1. Tạo file migration mới
-.venv\Scripts\alembic.exe revision --autogenerate -m "ten_mo_ta"
-
-# 2. Áp dụng vào database
-.venv\Scripts\alembic.exe upgrade head
+Copy-Item .env.example .env
+# Điền secret/domain thật trong .env.
+docker compose up -d --build
 ```
 
-Không bao giờ sửa database trực tiếp bằng DBeaver trên production — phải qua Alembic migration và Git.
+Compose chạy TimescaleDB, backend, Mosquitto, frontend và Traefik. Database chỉ
+bind vào loopback để truy cập qua SSH tunnel; HTTP và MQTTS được Traefik cấp TLS.
 
-## Các endpoint chính
+## API chính
 
-| Method | Endpoint | Mô tả |
-|--------|----------|-------|
-| POST | `/api/v1/auth/login` | Đăng nhập, nhận JWT |
-| POST | `/api/v1/auth/register` | Đăng ký user mới |
-| GET | `/api/v1/users/me` | Xem profile user hiện tại |
-| GET | `/api/v1/devices` | Danh sách thiết bị |
-| POST | `/api/v1/devices` | Thêm thiết bị mới |
-| GET | `/api/v1/devices/{id}` | Chi tiết thiết bị |
-| GET | `/health` | Kiểm tra sức khỏe service |
+| Method | Endpoint | Quyền | Mục đích |
+| --- | --- | --- | --- |
+| POST | `/api/v1/auth/login` | Public | Access/refresh token |
+| POST | `/api/v1/auth/refresh` | Public | Atomic one-time token rotation |
+| POST | `/api/v1/auth/change-password` | User/Admin | Đổi mật khẩu và revoke session cũ |
+| GET/POST | `/api/v1/users` | Admin | Quản lý tài khoản thường |
+| GET | `/api/v1/devices` | User/Admin | Thiết bị và trạng thái phần cứng |
+| POST | `/api/v1/devices/{id}/control` | User/Admin | Tạo lệnh có `command_id` |
+| GET | `/api/v1/commands` | User/Admin | Audit `accepted/confirmed/failed/timed_out` |
+| GET | `/api/v1/sensors/history` | User/Admin | Raw hoặc Timescale time bucket |
+| GET/POST | `/api/v1/alerts` | Admin | Xem/xác nhận cảnh báo |
+| WS | `/ws/telemetry` | User/Admin | Realtime telemetry và trạng thái |
 
-## Lưu ý bảo mật
+Lệnh điều khiển trả `202 Accepted`; đây chưa phải xác nhận phần cứng. Với STM32,
+gateway đọc lại Modbus coil rồi gửi `confirmed/failed`. Với ESP32, firmware phát
+ACK trên `home/v1/<user>/<room>/<device>/state/#` kèm đúng `command_id` sau khi
+xử lý GPIO hoặc chế độ đèn. Backend đối chiếu thiết bị, target và `command_id`;
+lệnh chưa có phản hồi sẽ thành `timed_out` sau `COMMAND_TIMEOUT_SECONDS`.
 
-- `.env` chứa secrets, **không bao giờ commit** lên Git (đã có trong `.gitignore`).
-- `JWT_SECRET` phải ít nhất 32 ký tự, thay đổi trước khi deploy production.
-- Mật khẩu được hash bằng Argon2 (không lưu plain text).
-- Tất cả thay đổi cấu trúc DB phải qua Alembic migration.
+## Health và kiểm thử
+
+- `GET /health/live`: process đang chạy.
+- `GET /health/ready`: PostgreSQL và MQTT sẵn sàng.
+
+```powershell
+.venv\Scripts\python.exe -m pytest tests -q
+.venv\Scripts\python.exe -m ruff check app tests
+```
+
+## Bảo mật
+
+- Không commit `.env`, password file hoặc private key.
+- Password dùng Argon2 và phải có 8–128 ký tự, chữ hoa, chữ thường, chữ số.
+- JWT secret tối thiểu 32 ký tự và không được dùng placeholder.
+- Refresh token được lưu theo session, rotate nguyên tử và có thể revoke.
+- Alert/user administration yêu cầu role `admin`.
+- MQTT public bắt buộc đi qua MQTTS; broker nội bộ từ chối anonymous client.

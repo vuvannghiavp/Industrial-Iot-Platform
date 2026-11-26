@@ -296,7 +296,7 @@ test('3. Luồng WebSocket: gửi ping duy trì loop, cập nhật telemetry the
   assert.equal(tokenStore.hasTokens(), false);
 });
 
-test('4. Luồng Điều khiển Quạt/Đèn: HTTP 202 chờ xác nhận Modbus, sau đó xử lý lỗi 503/404', async () => {
+test('4. Luồng Điều khiển Quạt/Đèn: HTTP 202 chờ ACK phần cứng, sau đó xử lý lỗi 503/404', async () => {
   const tokenStore = new TokenStore(new MemoryStorage());
   tokenStore.setTokens({
     access_token: 'ctrl-token',
@@ -315,7 +315,7 @@ test('4. Luồng Điều khiển Quạt/Đèn: HTTP 202 chờ xác nhận Modbus
       if (url.endsWith('/api/v1/devices/stm32-01/control')) {
         lastControlPayload = JSON.parse(String(init?.body || '{}'));
         if (mockStatusToReturn === 202) {
-          return jsonResponse(202, { status: 'queued' });
+          return jsonResponse(202, { status: 'accepted', command_id: 'a'.repeat(32) });
         }
         if (mockStatusToReturn === 503) {
           return jsonResponse(503, { detail: 'MQTT client is not connected' });
@@ -342,18 +342,31 @@ test('4. Luồng Điều khiển Quạt/Đèn: HTTP 202 chờ xác nhận Modbus
   assert.equal(res202.httpStatus, 202);
   assert.equal(res202.dispatchStatus, 'queued_202');
   assert.equal(res202.desiredAction, 'turn_on');
+  assert.equal(res202.commandId, 'a'.repeat(32));
   assert.equal(
     res202.confirmedHardwareState,
     'unknown',
     'HTTP 202 tuyệt đối không được coi là thiết bị vật lý đã xác nhận ON'
   );
   assert.match(res202.statusMessage, /Đang chờ xác nhận/);
+  store.applyCommandStatus({
+    id: 'a'.repeat(32),
+    device_id: 'stm32-01',
+    status: 'timed_out',
+    error: 'No hardware confirmation before the command deadline',
+  });
+  assert.equal(
+    store.getState().controlStates[makeControlKey('stm32-01', 'fan')]?.dispatchStatus,
+    'timed_out'
+  );
   store.applyRealtimeTelemetry({
     device_id: 'stm32-01',
     gateway_id: 'pi-gateway-01',
     timestamp: new Date().toISOString(),
     values: {},
     actuators: { fan: true },
+    command_id: 'a'.repeat(32),
+    command_status: 'confirmed',
   });
   assert.equal(
     store.getState().controlStates[makeControlKey('stm32-01', 'fan')]?.dispatchStatus,
@@ -495,7 +508,7 @@ test('6. Đổi chế độ đèn gửi đúng API và chỉ đổi trạng thá
       if (String(input).endsWith('/api/v1/devices/esp32-01/light-mode')) {
         payload = JSON.parse(String(init?.body || '{}'));
         return statusToReturn === 202
-          ? jsonResponse(202, { status: 'accepted', mode: 'auto' })
+          ? jsonResponse(202, { status: 'accepted', mode: 'auto', command_id: 'b'.repeat(32) })
           : jsonResponse(503, { detail: 'MQTT service is unavailable' });
       }
       return jsonResponse(200, []);
@@ -512,6 +525,21 @@ test('6. Đổi chế độ đèn gửi đúng API và chỉ đổi trạng thá
   assert.deepEqual(payload, { mode: 'auto' });
   assert.equal(accepted.selectedMode, 'auto');
   assert.equal(accepted.dispatchStatus, 'queued_202');
+  assert.equal(accepted.commandId, 'b'.repeat(32));
+  store.applyRealtimeTelemetry({
+    device_id: 'esp32-01',
+    gateway_id: 'pi-gateway-01',
+    timestamp: new Date().toISOString(),
+    values: {},
+    command_id: 'b'.repeat(32),
+    command_status: 'confirmed',
+    mode: 'auto',
+    auto_mode: true,
+  });
+  assert.equal(
+    store.getState().lightModeStates[makeLightModeKey('esp32-01')]?.dispatchStatus,
+    'confirmed'
+  );
 
   statusToReturn = 503;
   const failed = await store.sendLightModeCommand('esp32-01', 'manual');

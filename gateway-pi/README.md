@@ -47,7 +47,7 @@ record and broadcasts them to the dashboard over WebSocket. The dashboard
 therefore follows Node-RED automatic commands as well as commands sent from
 the UI, without treating MQTT publish acceptance as hardware confirmation.
 
-The Node-RED temperature rule turns the fan on above 33°C and off below 25°C.
+The Node-RED temperature rule turns the fan on above 35°C and off below 25°C.
 Sensor telemetry is averaged across ten successful reads (about 20 seconds at
 the default two-second poll interval), so the rule evaluates each published
 average rather than every raw sensor read. It publishes a command only when
@@ -119,6 +119,18 @@ only to its configured device's command topics. The ESP32 uses the same
 `command/fan` path with `{"state":"ON"}` or `{"state":"OFF"}`; its fan control
 is on/off only.
 
+Cloud commands routed by Node-RED retain their 32-character hexadecimal
+`command_id`. After applying a fan, light, or light-mode command, the ESP32
+publishes a correlated ACK to `home/v1/<USER_ID>/<ROOM_ID>/<DEVICE_ID>/state/#`:
+
+```json
+{"device":"fan","state":"ON","value":true,"command_id":"0123456789abcdef0123456789abcdef","command_status":"confirmed"}
+```
+
+Rejected commands use `"command_status":"failed"` and include
+`"command_error"`. The Pi bridge forwards these state topics to the VPS, where
+FastAPI matches the ACK to the pending device command.
+
 The example bridge is restricted to site `home-01` and gateway
 `pi-gateway-01`. Its bridge client ID is `pi-gateway-01`. The bridge publishes
 the legacy aggregate telemetry and alerts, plus the `home/v1` telemetry, state,
@@ -126,10 +138,10 @@ and availability topics to the VPS. It continues subscribing only to the legacy
 gateway command topic. VPS commands arrive locally on
 `smarthome/home-01/pi-gateway-01/command`; Node-RED validates them and forwards
 them to the matching `home/v1/<USER_ID>/<ROOM_ID>/<DEVICE_ID>/command/<target>`
-topic. The new per-sensor topics are forwarded to the VPS, but FastAPI currently
-subscribes to and processes only the legacy aggregate. Update its MQTT
-subscriptions and payload handling separately before relying on the new
-topics in the backend; the legacy aggregate remains available meanwhile.
+topic. FastAPI processes the legacy aggregate telemetry and the ESP32
+`home/v1/.../state/#` ACK topics. Per-sensor `home/v1/.../telemetry/#` topics are
+forwarded for Node-RED/local consumers but are not yet persisted individually by
+FastAPI; the legacy aggregate remains the backend sensor-ingestion path.
 
 If `SITE_ID` or `GATEWAY_ID` changes in the gateway environment, update the
 bridge topic mappings, local ACL, Node-RED flow, and VPS Mosquitto ACL together.

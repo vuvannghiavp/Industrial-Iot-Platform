@@ -104,6 +104,7 @@ export interface DeviceControlRequest {
  */
 export interface DeviceControlResponse {
   status?: string;
+  command_id?: string;
   message?: string;
   detail?: string;
   device_id?: string;
@@ -119,6 +120,7 @@ export interface DeviceLightModeRequest {
 /** POST /api/v1/devices/{device_id}/light-mode response body. */
 export interface DeviceLightModeResponse {
   status?: string;
+  command_id?: string;
   message?: string;
   detail?: string;
   device_id?: string;
@@ -128,13 +130,15 @@ export interface DeviceLightModeResponse {
 /**
  * Tách biệt rõ ràng giữa:
  * 1. Trạng thái lệnh mong muốn (Desired Command State - gửi từ UI lên API/MQTT)
- * 2. Trạng thái thiết bị đã xác nhận từ phản hồi cuộn Modbus của gateway.
+ * 2. Trạng thái thiết bị đã xác nhận từ Modbus read-back hoặc ESP32 state ACK.
  */
 export type CommandDispatchStatus =
   | 'idle'
   | 'sending'
   | 'queued_202'
   | 'confirmed'
+  | 'failed'
+  | 'timed_out'
   | 'error_401'
   | 'error_404'
   | 'error_409'
@@ -154,9 +158,10 @@ export interface TargetControlState {
   statusMessage: string;
   /** Thời điểm gửi lệnh gần nhất */
   lastCommandSentAt: string | null;
+  commandId?: string | null;
   /**
    * Trạng thái phần cứng thực tế đã xác nhận:
-   * Trạng thái đọc thực tế từ cuộn Modbus của gateway.
+   * Trạng thái thực tế do gateway đọc lại hoặc ESP32 báo qua state ACK.
    */
   confirmedHardwareState: 'on' | 'off' | 'unknown';
 }
@@ -171,6 +176,7 @@ export interface LightModeControlState {
   httpStatus: number | null;
   statusMessage: string;
   lastCommandSentAt: string | null;
+  commandId?: string | null;
 }
 
 /**
@@ -182,6 +188,18 @@ export interface WsTelemetryPayload {
   timestamp: string;
   values: Partial<Record<SensorType | 'illuminance', number>>;
   actuators?: Partial<Record<ControlTarget, boolean>>;
+  command_id?: string;
+  command_status?: 'confirmed' | 'failed';
+  command_error?: string;
+  mode?: LightControlMode;
+  auto_mode?: boolean;
+}
+
+export interface WsCommandStatusPayload {
+  id: string;
+  device_id: string;
+  status: 'confirmed' | 'failed' | 'timed_out';
+  error?: string | null;
 }
 
 export interface WsDeviceStatusPayload {

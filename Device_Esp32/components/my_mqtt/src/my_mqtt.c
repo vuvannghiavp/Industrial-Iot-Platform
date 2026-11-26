@@ -115,6 +115,85 @@ static void add_reading_timestamp(cJSON *reading)
     cJSON_AddStringToObject(reading, "timestamp", timestamp);
 }
 
+#define COMMAND_ID_HEX_LENGTH 32U
+
+static bool extract_command_id(const cJSON *root, char command_id[COMMAND_ID_HEX_LENGTH + 1U])
+{
+    cJSON *command_id_item = cJSON_GetObjectItem(root, "command_id");
+    if (!cJSON_IsString(command_id_item) || command_id_item->valuestring == NULL)
+    {
+        command_id[0] = '\0';
+        return false;
+    }
+
+    const char *value = command_id_item->valuestring;
+    if (strlen(value) != COMMAND_ID_HEX_LENGTH)
+    {
+        ESP_LOGW(TAG, "Ignoring malformed command_id");
+        command_id[0] = '\0';
+        return false;
+    }
+    for (size_t i = 0; i < COMMAND_ID_HEX_LENGTH; i++)
+    {
+        if (!((value[i] >= '0' && value[i] <= '9') ||
+              (value[i] >= 'a' && value[i] <= 'f')))
+        {
+            ESP_LOGW(TAG, "Ignoring non-hex command_id");
+            command_id[0] = '\0';
+            return false;
+        }
+    }
+    memcpy(command_id, value, COMMAND_ID_HEX_LENGTH + 1U);
+    return true;
+}
+
+static void add_command_result(cJSON *response,
+                               const char *command_id,
+                               const char *status,
+                               const char *error)
+{
+    if (command_id == NULL || command_id[0] == '\0')
+    {
+        return;
+    }
+    cJSON_AddStringToObject(response, "command_id", command_id);
+    cJSON_AddStringToObject(response, "command_status", status);
+    if (error != NULL && error[0] != '\0')
+    {
+        cJSON_AddStringToObject(response, "command_error", error);
+    }
+}
+
+static void publish_switch_command_result(const char *topic_suffix,
+                                          const char *device,
+                                          bool actual_state,
+                                          const char *command_id,
+                                          const char *status,
+                                          const char *error)
+{
+    cJSON *response = cJSON_CreateObject();
+    if (response == NULL)
+    {
+        ESP_LOGE(TAG, "Could not allocate command ACK JSON");
+        return;
+    }
+    cJSON_AddStringToObject(response, "device", device);
+    cJSON_AddStringToObject(response, "state", actual_state ? "ON" : "OFF");
+    cJSON_AddBoolToObject(response, "value", actual_state);
+    cJSON_AddStringToObject(response, "unit", "bool");
+    cJSON_AddStringToObject(response, "quality", "good");
+    add_command_result(response, command_id, status, error);
+    add_reading_timestamp(response);
+
+    char *payload = cJSON_PrintUnformatted(response);
+    if (payload != NULL)
+    {
+        publish_home_topic(client, topic_suffix, payload, 1, 1);
+        cJSON_free(payload);
+    }
+    cJSON_Delete(response);
+}
+
 static void apply_fan_state(bool fan_on);
 void mqtt_data_dispatch(const char *topic, int topic_len,
                         const char *data, int data_len);
@@ -193,9 +272,8 @@ static void handle_complete_mqtt_message(const char *topic, const char *payload,
         return;
     }
 
-    bool published_feedback = false;
-    char feedback_device[16] = {0};
-    char feedback_state[16] = {0};
+    char command_id[COMMAND_ID_HEX_LENGTH + 1U] = {0};
+    extract_command_id(root, command_id);
 
     if (is_home_topic(topic, "command/led"))
     {
@@ -203,15 +281,18 @@ static void handle_complete_mqtt_message(const char *topic, const char *payload,
         if (!parse_command_state(root, &led_on))
         {
             ESP_LOGW(TAG, "Ignoring invalid LED command payload");
+            publish_switch_command_result(
+                "state/led", "led", s_equipment_status.led_state,
+                command_id, "failed", "invalid_led_command");
             cJSON_Delete(root);
             return;
         }
         gpio_set_level(RELAY1_GPIO, led_on ? 1 : 0);
         s_equipment_status.led_state = led_on;
-        strcpy(feedback_device, "led");
-        strcpy(feedback_state, led_on ? "ON" : "OFF");
-        ESP_LOGI(TAG, "[LED SET] Đèn %s", led_on ? "BẬT" : "TẮT");
-        published_feedback = true;
+        ESP_LOGI(TAG, "[LED SET] state=%s", led_on ? "ON" : "OFF");
+        publish_switch_command_result(
+            "state/led", "led", s_equipment_status.led_state,
+            command_id, "confirmed", NULL);
     }
     else if (is_home_topic(topic, "command/fan"))
     {
@@ -219,23 +300,21 @@ static void handle_complete_mqtt_message(const char *topic, const char *payload,
         if (!parse_command_state(root, &fan_on))
         {
             ESP_LOGW(TAG, "Ignoring invalid fan command payload");
+            publish_switch_command_result(
+                "state/fan", "fan", s_equipment_status.fan_state,
+                command_id, "failed", "invalid_fan_command");
             cJSON_Delete(root);
             return;
         }
         apply_fan_state(fan_on);
-        strcpy(feedback_device, "fan");
-        strcpy(feedback_state, fan_on ? "ON" : "OFF");
-        ESP_LOGI(TAG, "[FAN SET] Quạt %s", fan_on ? "BẬT" : "TẮT");
-        published_feedback = true;
+        ESP_LOGI(TAG, "[FAN SET] state=%s", fan_on ? "ON" : "OFF");
+        publish_switch_command_result(
+            "state/fan", "fan", s_equipment_status.fan_state,
+            command_id, "confirmed", NULL);
     }
     else
     {
         mqtt_data_dispatch(topic, (int)strlen(topic), payload, (int)payload_len);
-    }
-
-    if (published_feedback)
-    {
-        publish_feedback(client, feedback_device, feedback_state);
     }
 
     cJSON_Delete(root);
@@ -256,7 +335,33 @@ static void apply_fan_state(bool fan_on)
 {
     gpio_set_level(RELAY2_GPIO, fan_on ? 1 : 0);
     s_equipment_status.fan_state = fan_on;
-    publish_fan_status(fan_on);
+}
+
+static void publish_led_mode_command_result(const char *command_id,
+                                            const char *status,
+                                            const char *error)
+{
+    cJSON *response = cJSON_CreateObject();
+    if (response == NULL)
+    {
+        ESP_LOGE(TAG, "Could not allocate LED mode ACK JSON");
+        return;
+    }
+    cJSON_AddStringToObject(
+        response, "mode", s_equipment_status.led_auto_mode ? "auto" : "manual");
+    cJSON_AddBoolToObject(response, "auto_mode", s_equipment_status.led_auto_mode);
+    cJSON_AddBoolToObject(response, "value", s_equipment_status.led_state);
+    cJSON_AddBoolToObject(response, "success", strcmp(status, "confirmed") == 0);
+    add_command_result(response, command_id, status, error);
+    add_reading_timestamp(response);
+
+    char *payload = cJSON_PrintUnformatted(response);
+    if (payload != NULL)
+    {
+        publish_home_topic(client, "state/led/mode", payload, 1, 1);
+        cJSON_free(payload);
+    }
+    cJSON_Delete(response);
 }
 
 // ================================================================
@@ -271,10 +376,16 @@ static void handle_led_mode_switch(const char *data, int data_len)
         return;
     }
 
+    char command_id[COMMAND_ID_HEX_LENGTH + 1U] = {0};
+    extract_command_id(root, command_id);
+
     cJSON *mode_item = cJSON_GetObjectItem(root, "mode");
-    if (!cJSON_IsString(mode_item))
+    if (!cJSON_IsString(mode_item) || mode_item->valuestring == NULL ||
+        (strcmp(mode_item->valuestring, "auto") != 0 &&
+         strcmp(mode_item->valuestring, "manual") != 0))
     {
-        ESP_LOGW(TAG, "[LED MODE] Payload thiếu 'mode' (auto/manual)");
+        ESP_LOGW(TAG, "[LED MODE] Invalid mode; expected auto/manual");
+        publish_led_mode_command_result(command_id, "failed", "invalid_light_mode");
         cJSON_Delete(root);
         return;
     }
@@ -285,14 +396,7 @@ static void handle_led_mode_switch(const char *data, int data_len)
     s_equipment_status.led_auto_mode = auto_mode;
     ESP_LOGI(TAG, "[LED MODE] Chuyển sang: %s", auto_mode ? "AUTO" : "MANUAL");
 
-    // Phản hồi lại dashboard
-    cJSON *response = cJSON_CreateObject();
-    cJSON_AddStringToObject(response, "mode", auto_mode ? "auto" : "manual");
-    cJSON_AddBoolToObject(response, "success", true);
-    char *out = cJSON_PrintUnformatted(response);
-    publish_home_topic(client, "state/led/mode", out, 1, 1);
-    cJSON_free(out);
-    cJSON_Delete(response);
+    publish_led_mode_command_result(command_id, "confirmed", NULL);
 
     cJSON_Delete(root);
 }
@@ -309,15 +413,20 @@ static void handle_led_manual_control(const char *data, int data_len)
         return;
     }
 
+    char command_id[COMMAND_ID_HEX_LENGTH + 1U] = {0};
+    extract_command_id(root, command_id);
+
     cJSON *state_item = cJSON_GetObjectItem(root, "state");
-    if (!cJSON_IsBool(state_item) && !cJSON_IsNumber(state_item))
+    bool led_on = false;
+    if (!parse_on_off_state(state_item, &led_on))
     {
-        ESP_LOGW(TAG, "[LED MANUAL] Payload thiếu 'state' (true/false)");
+        ESP_LOGW(TAG, "[LED MANUAL] Invalid state");
+        publish_switch_command_result(
+            "state/led/control", "led", s_equipment_status.led_state,
+            command_id, "failed", "invalid_light_state");
         cJSON_Delete(root);
         return;
     }
-
-    bool led_on = cJSON_IsTrue(state_item) || (cJSON_IsNumber(state_item) && state_item->valueint != 0);
 
     // Chỉ điều khiển thủ công khi ở chế độ MANUAL
     if (!s_equipment_status.led_auto_mode)
@@ -331,14 +440,11 @@ static void handle_led_manual_control(const char *data, int data_len)
         ESP_LOGW(TAG, "[LED MANUAL] Ở chế độ AUTO, không thể điều khiển thủ công");
     }
 
-    // Phản hồi lại
-    cJSON *response = cJSON_CreateObject();
-    cJSON_AddBoolToObject(response, "state", s_equipment_status.led_state);
-    cJSON_AddBoolToObject(response, "auto_mode", s_equipment_status.led_auto_mode);
-    char *out = cJSON_PrintUnformatted(response);
-    publish_home_topic(client, "state/led/control", out, 1, 1);
-    cJSON_free(out);
-    cJSON_Delete(response);
+    publish_switch_command_result(
+        "state/led/control", "led", s_equipment_status.led_state,
+        command_id,
+        s_equipment_status.led_auto_mode ? "failed" : "confirmed",
+        s_equipment_status.led_auto_mode ? "light_is_in_auto_mode" : NULL);
 
     cJSON_Delete(root);
 }

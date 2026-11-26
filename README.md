@@ -22,12 +22,15 @@ ESP32 / STM32 --MQTT hoặc Modbus--> Raspberry Pi gateway --MQTTS--> VPS Mosqui
 Khi người dùng bấm bật quạt/đèn, lệnh đi theo đường:
 
 ```text
-Frontend -> FastAPI -> VPS Mosquitto -> Gateway/Node-RED -> Modbus coil
+Frontend -> FastAPI -> VPS Mosquitto -> Pi bridge/Node-RED
+                                      |-> STM32: gateway ghi rồi đọc lại Modbus coil
+                                      `-> ESP32: MQTT command -> GPIO -> MQTT state ACK
 ```
 
 Lệnh HTTP trả `202 Accepted` chỉ nói rằng backend đã nhận và publish MQTT.
-Dashboard chỉ coi relay đã đổi trạng thái khi gateway đọc lại coil Modbus và
-gửi telemetry `actuators.fan` hoặc `actuators.light` về lại hệ thống.
+Dashboard chỉ coi lệnh đã hoàn tất khi nhận đúng `command_id`: nhánh STM32 được
+gateway xác nhận sau khi đọc lại Modbus coil; nhánh ESP32 phát state ACK
+`confirmed/failed` sau khi xử lý GPIO hoặc chế độ đèn.
 
 ## 2. Vai trò tài khoản
 
@@ -35,15 +38,15 @@ gửi telemetry `actuators.fan` hoặc `actuators.light` về lại hệ thống
 | --- | :---: | :---: |
 | Đăng nhập, xem realtime và trạng thái thiết bị | Có | Có |
 | Bật/tắt quạt và đèn | Có | Có |
-| Nhận dữ liệu WebSocket/cảnh báo mới | Có | Có |
-| Xem lịch sử cảm biến | Không | Có |
-| Tạo tài khoản và gán role | Không | Có |
+| Nhận telemetry/trạng thái qua WebSocket | Có | Có |
+| Nhận và xem cảnh báo | Không | Có |
+| Xem lịch sử cảm biến | Có | Có |
+| Tạo và quản lý tài khoản thường | Không | Có |
 | Thay đổi luật tự động/ngưỡng | Chưa có API | Chỉ admin khi được bổ sung |
-| Xem audit log | Chưa có API | Chỉ admin khi được bổ sung |
+| Xem trạng thái/audit lệnh điều khiển | Có | Có |
 
-API `GET /api/v1/sensors/history` đã yêu cầu role `admin`. Các API realtime,
-danh sách thiết bị, cảm biến mới nhất và điều khiển vẫn dành cho mọi tài khoản
-đã đăng nhập.
+Các API thiết bị, telemetry, lịch sử và điều khiển dành cho mọi tài khoản đã
+đăng nhập. Danh sách cảnh báo, xác nhận cảnh báo và quản lý user yêu cầu `admin`.
 
 ## 3. Quy tắc email và mật khẩu
 
@@ -52,7 +55,8 @@ Admin cần tạo đúng email mong muốn; người dùng phải nhập lại �
 đăng nhập. Ví dụ `Lan@example.com` và `lan@example.com` là hai định danh khác
 nhau. Không có tự động `trim()` hoặc `lower()` khi login.
 
-Mật khẩu luôn được băm ở backend, không lưu dạng văn bản thuần. Không đưa token,
+Mật khẩu phải dài 8–128 ký tự, có chữ hoa, chữ thường và chữ số. Mật khẩu luôn
+được băm ở backend, không lưu dạng văn bản thuần. Không đưa token,
 mật khẩu MQTT hoặc private key vào Git, README, frontend hay log.
 
 ## 4. API chính
@@ -63,12 +67,13 @@ mật khẩu MQTT hoặc private key vào Git, README, frontend hay log.
 | `POST /api/v1/auth/change-password` | User/Admin | Đổi mật khẩu của chính mình, trả token mới |
 | `GET /api/v1/devices` | User/Admin | Danh sách và trạng thái thiết bị |
 | `GET /api/v1/sensors/latest` | User/Admin | Số đo gần nhất |
-| `GET /api/v1/sensors/history` | Admin | Lịch sử; hỗ trợ `device_id` tùy chọn |
-| `GET /api/v1/alerts` | User/Admin | Cảnh báo hiện có |
+| `GET /api/v1/sensors/history` | User/Admin | Lịch sử raw hoặc bucket `1m/5m/1h/1d` |
+| `GET /api/v1/alerts` | Admin | Cảnh báo hiện có |
 | `POST /api/v1/devices/{device_id}/control` | User/Admin | Điều khiển `fan` hoặc `light` |
-| `WS /ws/telemetry` | User/Admin | Telemetry, cảnh báo, online/offline realtime |
+| `GET /api/v1/commands` | User/Admin | Audit và trạng thái lệnh điều khiển |
+| `WS /ws/telemetry` | User/Admin | Telemetry, command status và online/offline; alert chỉ gửi admin |
 | `GET/POST /api/v1/users` | Admin | Quản lý tài khoản |
-| `PATCH /api/v1/users/{id}` | Admin | Đổi role hoặc khóa/mở tài khoản |
+| `PATCH /api/v1/users/{id}` | Admin | Đổi email/mật khẩu hoặc khóa/mở tài khoản thường |
 | `POST /api/v1/alerts/{id}/acknowledge` | Admin | Xác nhận đã xem cảnh báo |
 
 Thiết bị offline bị từ chối điều khiển bằng HTTP `409`; frontend cũng khóa nút.
@@ -94,7 +99,7 @@ Mật khẩu mới phải có ít nhất 8 ký tự và khác mật khẩu hiệ
 token mới. Mọi access token và refresh token cũ của tài khoản đó lập tức bị
 vô hiệu hóa.
 
-### Admin khóa/mở user hoặc đổi role
+### Admin cập nhật tài khoản thường
 
 ```http
 PATCH /api/v1/users/7
@@ -103,16 +108,9 @@ Content-Type: application/json
 { "is_active": false }
 ```
 
-Hoặc:
-
-```json
-{ "role": "admin" }
-```
-
-Chỉ gửi các trường cần thay đổi: `is_active` (`true`/`false`) và/hoặc `role`
-(`user`/`admin`). Hệ thống không cho phép xóa quyền admin cuối cùng hoặc để
-admin tự xóa quyền admin của chính mình. Khi role/trạng thái thay đổi, token
-cũ của user đó bị vô hiệu hóa.
+Có thể gửi `email`, `password` và/hoặc `is_active`. Hệ thống chỉ có một admin;
+endpoint này không cho đổi role hay sửa/xóa tài khoản admin. Khi mật khẩu hoặc
+trạng thái hoạt động thay đổi, token cũ của user đó bị vô hiệu hóa.
 
 ### Admin xác nhận cảnh báo
 
@@ -128,14 +126,12 @@ không tắt thiết bị, không xóa cảnh báo và không coi sự cố đã
 
 ## 6. Việc nên làm tiếp
 
-1. Thêm timeout xác nhận lệnh: nếu sau khoảng 15 giây không có telemetry coil,
-   dashboard hiển thị `timed_out` và cho phép thử lại.
-2. Thêm `command_id` và audit log cho lệnh điều khiển: biết ai đã bấm gì, lúc
-   nào, và gateway có xác nhận hay không.
-3. Thêm API quản lý automation rule cho admin, sau đó chuyển các ngưỡng cố định
+1. Bổ sung integration test với broker MQTT và phần cứng thật cho cả hai nhánh
+   ACK ESP32 và Modbus, bao gồm mất kết nối, gửi trùng và timeout.
+2. Thêm API quản lý automation rule cho admin, sau đó chuyển các ngưỡng cố định
    trong Node-RED sang cấu hình có kiểm tra dữ liệu đầu vào.
-4. Thêm API acknowledge/resolve cảnh báo cho admin. `acknowledge` chỉ xác nhận
-   đã đọc cảnh báo; không tự xóa lỗi hoặc thay đổi trạng thái thiết bị.
+3. Bổ sung integration/load test với PostgreSQL, Mosquitto và phần cứng thật.
+4. Hoàn thiện metrics, backup/restore và runbook xử lý sự cố production.
 
 ## 7. Chạy nhanh
 
@@ -144,6 +140,7 @@ Xem hướng dẫn chi tiết theo từng thành phần:
 - [Backend FastAPI](backend-fastapi/README.md)
 - [Frontend dashboard](frontend/README.md)
 - [Raspberry Pi gateway](gateway-pi/README.md)
+- [Vận hành, backup và rollback](OPERATIONS.md)
 
 Frontend:
 

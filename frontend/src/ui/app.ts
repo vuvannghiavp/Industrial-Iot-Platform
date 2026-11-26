@@ -1028,7 +1028,7 @@ export class SmartHomeDashboardApp {
 
         <div class="panel-footnote-box">
           <span>
-            <strong>Cách đồng bộ:</strong> Gateway đọc trạng thái cuộn Modbus định kỳ và gửi telemetry qua MQTT; dashboard cập nhật khi nhận dữ liệu. Mã <code>202 Accepted</code> chỉ xác nhận backend đã nhận lệnh, trạng thái thiết bị chỉ đổi sau khi có báo cáo thực tế.
+            <strong>Cách đồng bộ:</strong> STM32 được xác nhận bằng trạng thái Modbus do gateway đọc lại; ESP32 gửi MQTT state ACK sau khi xử lý GPIO. Dashboard đối chiếu <code>command_id</code> trước khi hoàn tất lệnh. Mã <code>202 Accepted</code> chỉ xác nhận backend đã nhận lệnh.
           </span>
         </div>
       </div>

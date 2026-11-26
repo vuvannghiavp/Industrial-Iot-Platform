@@ -9,12 +9,15 @@ Device endpoints.
 - POST   /api/v1/devices/{device_id}/control -> send an actuator command
 """
 
+from datetime import UTC, datetime
+from uuid import uuid4
+
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.orm import Session
 
 from app.api.v1.dependencies import AdminUser, CurrentUser
 from app.api.v1.deps import get_db
-from app.models.entities import Alert, Device, SensorReading
+from app.models.entities import Alert, Device, DeviceCommand, SensorReading
 from app.schemas.device import (
     DeviceControlCommand,
     DeviceControlResult,
@@ -26,6 +29,44 @@ from app.schemas.device import (
 )
 
 router = APIRouter()
+
+
+def publish_tracked_command(
+    *,
+    device: Device,
+    payload: dict[str, str],
+    target: str,
+    action: str,
+    request: Request,
+    current_user: object,
+    db: Session,
+) -> DeviceCommand:
+    """Persist a command before publishing so crashes remain auditable."""
+    command = DeviceCommand(
+        id=uuid4().hex,
+        device_id=device.id,
+        requested_by=current_user.id,
+        target=target,
+        action=action,
+        status="accepted",
+    )
+    db.add(command)
+    db.commit()
+
+    mqtt_service = request.app.state.mqtt
+    if not mqtt_service.publish_command(
+        device,
+        {**payload, "command_id": command.id},
+    ):
+        command.status = "failed"
+        command.error = "MQTT service is unavailable"
+        command.completed_at = datetime.now(UTC)
+        db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="MQTT service is unavailable",
+        )
+    return command
 
 
 @router.get("", response_model=list[DeviceOut], tags=["devices"])
@@ -141,15 +182,19 @@ def control_device(
             detail="Device is offline; command was not sent",
         )
 
-    mqtt_service = request.app.state.mqtt
-    if not mqtt_service.publish_command(device, command.model_dump()):
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="MQTT service is unavailable",
-        )
+    tracked_command = publish_tracked_command(
+        device=device,
+        payload=command.model_dump(),
+        target=command.target,
+        action=command.action,
+        request=request,
+        current_user=current_user,
+        db=db,
+    )
 
     return DeviceControlResult(
         status="accepted",
+        command_id=tracked_command.id,
         device_id=device.id,
         target=command.target,
         action=command.action,
@@ -180,18 +225,19 @@ def set_light_mode(
             detail="Device is offline; command was not sent",
         )
 
-    mqtt_service = request.app.state.mqtt
-    if not mqtt_service.publish_command(
-        device,
-        {"target": "light_mode", "mode": command.mode},
-    ):
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="MQTT service is unavailable",
-        )
+    tracked_command = publish_tracked_command(
+        device=device,
+        payload={"target": "light_mode", "mode": command.mode},
+        target="light_mode",
+        action=command.mode,
+        request=request,
+        current_user=current_user,
+        db=db,
+    )
 
     return DeviceLightModeResult(
         status="accepted",
+        command_id=tracked_command.id,
         device_id=device.id,
         mode=command.mode,
         message="Light mode command accepted and queued for MQTT delivery",

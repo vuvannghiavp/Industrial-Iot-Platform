@@ -18,8 +18,8 @@ depends_on: Union[str, Sequence[str], None] = None
 
 
 def upgrade() -> None:
-    # ``create_tables`` is used by the development app startup and may have
-    # already created this table before Alembic runs.
+    # Keep this guard for installations upgraded from early development builds
+    # that created ORM tables before migrations became authoritative.
     if sa.inspect(op.get_bind()).has_table("refresh_token_sessions"):
         return
     op.create_table(

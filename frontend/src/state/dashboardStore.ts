@@ -12,6 +12,7 @@ import {
   TargetControlState,
   UserProfile,
   WsConnectionStatus,
+  WsCommandStatusPayload,
   WsTelemetryPayload,
 } from '../types/api';
 import { ApiError, SmartHomeApiClient } from '../services/apiClient';
@@ -213,6 +214,9 @@ export class DashboardStore {
             : device
         );
         this.patchState({ devices: updatedDevices });
+      },
+      onCommandStatus: (command) => {
+        this.applyCommandStatus(command);
       },
     });
   }
@@ -498,11 +502,44 @@ export class DashboardStore {
                   ? 'idle'
                   : current.dispatchStatus,
           statusMessage: desiredMatches
-            ? `Gateway đã đọc cuộn Modbus và xác nhận ${target === 'fan' ? 'quạt' : 'đèn'} đang ${reportedState ? 'BẬT' : 'TẮT'}.`
-            : `Trạng thái phần cứng hiện tại: ${reportedState ? 'BẬT' : 'TẮT'} (đã đọc từ Modbus).`,
+            ? `Thiết bị đã xác nhận ${target === 'fan' ? 'quạt' : 'đèn'} đang ${reportedState ? 'BẬT' : 'TẮT'}.`
+            : `Trạng thái phần cứng hiện tại: ${reportedState ? 'BẬT' : 'TẮT'}.`,
         };
       } else if (!updatedControls[cKey]) {
         updatedControls[cKey] = current;
+      }
+    }
+
+    const updatedLightModes = { ...this.state.lightModeStates };
+    if (payload.command_id && payload.command_status) {
+      for (const [key, control] of Object.entries(updatedControls)) {
+        if (control.commandId === payload.command_id) {
+          updatedControls[key] = {
+            ...control,
+            dispatchStatus: payload.command_status,
+            statusMessage:
+              payload.command_status === 'confirmed'
+                ? 'Thiết bị đã xác nhận thực thi lệnh.'
+                : payload.command_error || 'Thiết bị báo thực thi lệnh thất bại.',
+          };
+        }
+      }
+      for (const [key, lightMode] of Object.entries(updatedLightModes)) {
+        if (lightMode.commandId === payload.command_id) {
+          updatedLightModes[key] = {
+            ...lightMode,
+            selectedMode:
+              payload.command_status === 'confirmed' && payload.mode
+                ? payload.mode
+                : lightMode.selectedMode,
+            requestedMode: payload.command_status === 'confirmed' ? null : lightMode.requestedMode,
+            dispatchStatus: payload.command_status,
+            statusMessage:
+              payload.command_status === 'confirmed'
+                ? `ESP32 đã xác nhận chế độ ${payload.mode || lightMode.selectedMode}.`
+                : payload.command_error || 'ESP32 từ chối thay đổi chế độ đèn.',
+          };
+        }
       }
     }
 
@@ -528,7 +565,39 @@ export class DashboardStore {
       devices: updatedDevices,
       latestSensorsByDevice: updatedSensors,
       controlStates: updatedControls,
+      lightModeStates: updatedLightModes,
       realtimeTimeline: nextTimeline,
+    });
+  }
+
+  public applyCommandStatus(command: WsCommandStatusPayload): void {
+    const updatedControls = { ...this.state.controlStates };
+    const updatedLightModes = { ...this.state.lightModeStates };
+    for (const [key, control] of Object.entries(updatedControls)) {
+      if (control.commandId === command.id) {
+        updatedControls[key] = {
+          ...control,
+          dispatchStatus: command.status,
+          statusMessage:
+            command.error ||
+            (command.status === 'timed_out'
+              ? 'Không nhận được xác nhận phần cứng trước thời hạn.'
+              : `Trạng thái lệnh: ${command.status}`),
+        };
+      }
+    }
+    for (const [key, lightMode] of Object.entries(updatedLightModes)) {
+      if (lightMode.commandId === command.id) {
+        updatedLightModes[key] = {
+          ...lightMode,
+          dispatchStatus: command.status,
+          statusMessage: command.error || `Trạng thái lệnh: ${command.status}`,
+        };
+      }
+    }
+    this.patchState({
+      controlStates: updatedControls,
+      lightModeStates: updatedLightModes,
     });
   }
 
@@ -666,6 +735,7 @@ export class DashboardStore {
         httpStatus: result.httpStatus,
         statusMessage: `Đã gửi lệnh ${actionName} ${targetName} / Đang chờ xác nhận (HTTP ${result.httpStatus}: Backend đã nhận lệnh publish MQTT, thiết bị vật lý chưa gửi xác nhận).`,
         lastCommandSentAt: sendingState.lastCommandSentAt,
+        commandId: result.response?.command_id || null,
         confirmedHardwareState: this.state.controlStates[cKey]?.confirmedHardwareState || 'unknown',
       };
       const latestControlState = this.state.controlStates[cKey];
@@ -821,6 +891,7 @@ export class DashboardStore {
         selectedMode: mode,
         dispatchStatus: 'queued_202',
         httpStatus: result.httpStatus,
+        commandId: result.response?.command_id || null,
         statusMessage: `Đã yêu cầu chế độ ${modeLabel} (HTTP ${result.httpStatus} — đang chờ ESP32 xác nhận).`,
       };
       this.patchState({ lightModeStates: { ...this.state.lightModeStates, [modeKey]: accepted } });

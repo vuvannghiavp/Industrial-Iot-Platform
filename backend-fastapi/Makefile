@@ -1,4 +1,4 @@
-.PHONY: install run migrate seed test lint format clean
+.PHONY: install run migrate test lint format clean
 
 # Paths
 VENV := .venv
@@ -11,7 +11,7 @@ UVICORN := $(VENV)/Scripts/uvicorn.exe
 install:
 	python -m venv $(VENV)
 	$(PIP) install --upgrade pip
-	$(PIP) install -r requirements.txt
+	$(PIP) install -r requirements-dev.txt
 
 # --- Run ---
 run:
@@ -23,11 +23,6 @@ migrate:
 
 migrate-create:
 	@read -p "Migration name: " name; $(ALEMBIC) revision --autogenerate -m "$(name)"
-
-# --- Seed ---
-seed:
-	@echo "Run seed files manually in DBeaver or psql:"
-	@echo "  psql -d smarthome -f db/seeds/01_roles_and_admin.sql"
 
 # --- Test ---
 test:

@@ -299,6 +299,12 @@ void app_main(void)
 
     hardware_init();
     bh_1750_init();
+    ret = sr522_init(&sr522_config);
+    if (ret != ESP_OK)
+    {
+        ESP_LOGE(TAG, "Failed to init SR522: %s", esp_err_to_name(ret));
+        return;
+    }
 
     ESP_LOGI(TAG, "ESP_WIFI_MODE_STA");
     if (wifi_init_sta())
@@ -323,10 +329,4 @@ void app_main(void)
         NULL,
         5,
         NULL);
-    ret = sr522_init(&sr522_config);
-    if (ret != ESP_OK)
-    {
-        ESP_LOGE(TAG, "Failed to init SR522: %s", esp_err_to_name(ret));
-        return;
-    }
 }

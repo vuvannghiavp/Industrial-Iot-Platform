@@ -64,13 +64,13 @@ Không mở `dist/index.html` trực tiếp bằng `file://`; frontend cần HTT
 
 ## 4. Ghi chú về Giới hạn hiện tại của Backend (Known Limitations)
 
-1. **Lệnh điều khiển chờ xác nhận trạng thái Modbus**:
+1. **Lệnh điều khiển chờ xác nhận từ phần cứng**:
    - Khi gọi `POST /api/v1/devices/{device_id}/control` với `{ "action": "turn_on" | "turn_off", "target": "fan" | "light" }`, mã phản hồi `HTTP 202 Accepted` chỉ xác nhận **backend đã nhận lệnh để publish lên MQTT**, không có nghĩa thiết bị vật lý đã thực thi thành công.
    - Giao diện tách biệt rõ 2 trường trên từng bộ điều khiển:
      - **Trạng thái lệnh mong muốn (Từ UI)**: Hiển thị `Đã gửi lệnh BẬT/TẮT / Đang chờ xác nhận (HTTP 202)`.
-     - **Trạng thái thiết bị (Phần cứng)**: Cập nhật ON/OFF từ `actuators` trong telemetry, do gateway đọc trực tiếp từ các cuộn Modbus của quạt và đèn. Cùng luồng này cập nhật dashboard khi Node-RED bật/tắt tự động.
-   - Khi chưa có telemetry trạng thái từ gateway, UI hiển thị `Chưa rõ`; sau khi gateway chạy và đọc được coil, `devices.fan_state`/`devices.light_state` giữ trạng thái cuối trong database.
-   - Nếu Modbus coil của phần cứng không phản ánh trạng thái thiết bị vật lý (ví dụ relay hỏng hoặc actuator không có phản hồi), trạng thái hiển thị là trạng thái coil mà gateway đọc, không phải kiểm định điện áp/cơ khí độc lập.
+     - **Trạng thái thiết bị (Phần cứng)**: Cập nhật ON/OFF từ `actuators` trong telemetry. Nhánh STM32 dùng kết quả gateway đọc lại Modbus coil; nhánh ESP32 dùng MQTT state ACK do firmware phát sau khi xử lý GPIO. ACK được đối chiếu bằng `command_id`; lệnh đổi chế độ đèn cũng chuyển sang `confirmed/failed` theo ACK của ESP32.
+   - Khi chưa có telemetry/state ACK, UI hiển thị `Chưa rõ`; backend giữ trạng thái phần cứng cuối trong `devices.fan_state`/`devices.light_state`.
+   - Đây vẫn là xác nhận ở tầng phần mềm/đầu ra điều khiển: Modbus coil hoặc giá trị GPIO được firmware báo lại không phải phép đo điện áp hay chuyển động cơ khí độc lập của actuator.
 2. **Trạng thái Online/Offline độc lập với trạng thái công tắc**:
    - Backend đánh dấu thiết bị `Offline` sau 60 giây không nhận telemetry (có thể cấu hình qua `DEVICE_OFFLINE_TIMEOUT_SECONDS`) và phát sự kiện WebSocket cập nhật dashboard; không suy diễn trạng thái quạt/đèn từ trạng thái kết nối.
 3. **Danh sách thiết bị phụ thuộc vào gói Telemetry đầu tiên**:

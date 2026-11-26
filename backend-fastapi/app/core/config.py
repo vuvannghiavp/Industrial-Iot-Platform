@@ -6,8 +6,6 @@ All secrets must come from environment — never hardcode in source code.
 """
 
 from functools import lru_cache
-from typing import List
-
 from pydantic import AliasChoices, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -23,6 +21,17 @@ class Settings(BaseSettings):
     app_name: str = "Smart Home API"
     version: str = "1.0.0"
     debug: bool = False
+
+    @field_validator("debug", mode="before")
+    @classmethod
+    def normalize_debug_mode(cls, value: object) -> object:
+        if isinstance(value, str):
+            normalized = value.strip().lower()
+            if normalized in {"release", "production", "prod"}:
+                return False
+            if normalized in {"development", "dev", "debug"}:
+                return True
+        return value
 
     # --- Database (PostgreSQL / TimescaleDB) ---
     postgres_db: str = "smarthome"
@@ -77,6 +86,7 @@ class Settings(BaseSettings):
     bootstrap_admin_email: str = ""
     bootstrap_admin_password: str = ""
     device_offline_timeout_seconds: int = Field(default=60, gt=0)
+    command_timeout_seconds: int = Field(default=15, gt=0, le=300)
 
 
 @lru_cache
