@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { TokenStore, StorageLike } from '../src/services/tokenStore';
+import { SessionExpiryMonitor } from '../src/services/sessionExpiry';
 import { SmartHomeApiClient, ApiError } from '../src/services/apiClient';
 import { TelemetryWebSocketClient, WebSocketLike } from '../src/services/wsClient';
 import { DashboardStore, makeControlKey, makeLightModeKey, makeSensorKey } from '../src/state/dashboardStore';
@@ -490,6 +491,42 @@ test('5. Luồng Xử lý 401: tự động refresh tối đa 1 lần (single-fl
   assert.equal(failRefreshCalls, 1, 'Chỉ thử refresh tối đa 1 lần trước khi yêu cầu đăng nhập lại');
   assert.equal(tokenStore.hasTokens(), false, 'Phải xóa toàn bộ token khi refresh thất bại');
   assert.match(String(expiredCallbackReason), /hết hạn/);
+});
+
+test('5a. Phiên đăng nhập giữ nguyên thời điểm bắt đầu sau refresh và hết hạn thì xóa token', () => {
+  const tokenStore = new TokenStore(new MemoryStorage());
+  tokenStore.setTokens({
+    access_token: 'session-access-token',
+    refresh_token: 'session-refresh-token',
+    token_type: 'bearer',
+  });
+  const sessionStartedAt = tokenStore.getSessionStartedAt();
+  assert.ok(sessionStartedAt);
+
+  tokenStore.setTokens({
+    access_token: 'refreshed-access-token',
+    refresh_token: 'refreshed-refresh-token',
+    token_type: 'bearer',
+  });
+  assert.equal(tokenStore.getSessionStartedAt(), sessionStartedAt);
+
+  let expiredReason: string | null = null;
+  const monitor = new SessionExpiryMonitor(
+    tokenStore,
+    (reason) => {
+      expiredReason = reason;
+      tokenStore.clearTokens();
+    },
+    {
+      maxAgeMs: 1,
+      now: () => sessionStartedAt + 1,
+    }
+  );
+  monitor.start();
+
+  assert.match(String(expiredReason), /30 phút/);
+  assert.equal(tokenStore.hasTokens(), false);
+  assert.equal(tokenStore.getSessionStartedAt(), null);
 });
 
 test('6. Đổi chế độ đèn gửi đúng API và chỉ đổi trạng thái UI sau HTTP 202', async () => {

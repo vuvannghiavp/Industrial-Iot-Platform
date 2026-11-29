@@ -18,6 +18,7 @@ import {
 } from '../types/api';
 import { getAppConfig, setRuntimeApiBaseUrl, deriveWsBaseUrl } from '../config/env';
 import { SmartHomeApiClient } from '../services/apiClient';
+import { SessionExpiryMonitor } from '../services/sessionExpiry';
 import { TelemetryWebSocketClient } from '../services/wsClient';
 
 function escapeHtml(raw: unknown): string {
@@ -125,26 +126,43 @@ export class SmartHomeDashboardApp {
   private readonly store: DashboardStore;
   private readonly apiClient: SmartHomeApiClient;
   private readonly wsClient: TelemetryWebSocketClient;
+  private readonly sessionExpiryMonitor: SessionExpiryMonitor;
   private clockTimer: ReturnType<typeof setInterval> | null = null;
+  private readonly handleVisibilityChange = (): void => {
+    if (!document.hidden) {
+      this.sessionExpiryMonitor.check();
+    }
+  };
 
   constructor(
     root: HTMLElement,
     store: DashboardStore,
     apiClient: SmartHomeApiClient,
-    wsClient: TelemetryWebSocketClient
+    wsClient: TelemetryWebSocketClient,
+    sessionExpiryMonitor: SessionExpiryMonitor
   ) {
     this.root = root;
     this.store = store;
     this.apiClient = apiClient;
     this.wsClient = wsClient;
+    this.sessionExpiryMonitor = sessionExpiryMonitor;
   }
 
   public mount(): void {
     this.store.subscribe((state) => {
       this.render(state);
+      if (state.isAuthenticated && state.mode === 'live') {
+        this.sessionExpiryMonitor.start();
+      } else {
+        this.sessionExpiryMonitor.stop();
+      }
     });
 
     this.render(this.store.getState());
+    document.addEventListener('visibilitychange', this.handleVisibilityChange);
+    if (this.store.getState().isAuthenticated && this.store.getState().mode === 'live') {
+      this.sessionExpiryMonitor.start();
+    }
 
     if (this.store.getState().isAuthenticated && this.store.getState().mode === 'live') {
       void this.store.bootstrapLiveDashboard();
@@ -168,6 +186,8 @@ export class SmartHomeDashboardApp {
       clearInterval(this.clockTimer);
       this.clockTimer = null;
     }
+    document.removeEventListener('visibilitychange', this.handleVisibilityChange);
+    this.sessionExpiryMonitor.stop();
   }
 
   private getAggregatedLatestSensor(

@@ -1,6 +1,7 @@
 import './styles/nocturne.css';
 import { getAppConfig } from './config/env';
 import { TokenStore } from './services/tokenStore';
+import { SessionExpiryMonitor } from './services/sessionExpiry';
 import { SmartHomeApiClient } from './services/apiClient';
 import { TelemetryWebSocketClient } from './services/wsClient';
 import { DashboardStore } from './state/dashboardStore';
@@ -34,7 +35,10 @@ export function bootstrapApp(rootElement?: HTMLElement): SmartHomeDashboardApp {
   const store = new DashboardStore(tokenStore, apiClient, wsClient);
   storeRef = store;
 
-  const app = new SmartHomeDashboardApp(target, store, apiClient, wsClient);
+  const sessionExpiryMonitor = new SessionExpiryMonitor(tokenStore, (reason) => {
+    store.handleSessionExpired(reason);
+  });
+  const app = new SmartHomeDashboardApp(target, store, apiClient, wsClient, sessionExpiryMonitor);
   app.mount();
   return app;
 }
