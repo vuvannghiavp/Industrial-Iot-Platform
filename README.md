@@ -23,13 +23,13 @@ Khi người dùng bấm bật quạt/đèn, lệnh đi theo đường:
 
 ```text
 Frontend -> FastAPI -> VPS Mosquitto -> Pi bridge/Node-RED
-                                      |-> STM32: gateway ghi rồi đọc lại Modbus coil
+                                      |-> STM32: gateway ghi rồi đọc lại holding register
                                       `-> ESP32: MQTT command -> GPIO -> MQTT state ACK
 ```
 
 Lệnh HTTP trả `202 Accepted` chỉ nói rằng backend đã nhận và publish MQTT.
 Dashboard chỉ coi lệnh đã hoàn tất khi nhận đúng `command_id`: nhánh STM32 được
-gateway xác nhận sau khi đọc lại Modbus coil; nhánh ESP32 phát state ACK
+gateway xác nhận sau khi đọc lại holding register; nhánh ESP32 phát state ACK
 `confirmed/failed` sau khi xử lý GPIO hoặc chế độ đèn.
 
 ## 2. Vai trò tài khoản

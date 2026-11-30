@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 from datetime import UTC, datetime
 from typing import Any
 
@@ -13,9 +14,21 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from app.core.config import Settings, get_settings
 from app.core.database import SessionLocal
 from app.models import Alert, Device, DeviceCommand, SensorReading
-from app.schemas.telemetry import AlertPayload, EspStatePayload, TelemetryPayload
+from app.schemas.telemetry import (
+    AlertPayload,
+    EspSensorPayload,
+    EspStatePayload,
+    TelemetryPayload,
+)
 
 LOG = logging.getLogger(__name__)
+
+HOME_SENSOR_TYPES = {
+    "temperature": "temperature",
+    "humidity": "humidity",
+    "illuminance": "illuminance",
+    "occupancy": "motion",
+}
 
 
 def parse_home_state_topic(topic: str) -> tuple[str, str]:
@@ -25,6 +38,7 @@ def parse_home_state_topic(topic: str) -> tuple[str, str]:
         len(parts) < 7
         or parts[0] != "home"
         or parts[1] != "v1"
+        or re.fullmatch(r"[1-9][0-9]*", parts[2], flags=re.ASCII) is None
         or parts[5] != "state"
         or not all(parts[index] for index in (2, 3, 4))
     ):
@@ -33,6 +47,53 @@ def parse_home_state_topic(topic: str) -> tuple[str, str]:
     if state_path not in {"fan", "led", "led/control", "led/mode"}:
         raise ValueError("Unsupported ESP state topic")
     return parts[4], state_path
+
+
+def parse_home_sensor_topic(topic: str) -> tuple[str, str]:
+    """Return ``(device_id, sensor_type)`` for a supported ESP sensor topic."""
+    parts = topic.split("/")
+    if (
+        len(parts) != 8
+        or parts[0] != "home"
+        or parts[1] != "v1"
+        or re.fullmatch(r"[1-9][0-9]*", parts[2], flags=re.ASCII) is None
+        or parts[5] != "telemetry"
+        or not all(parts[index] for index in (2, 3, 4, 6))
+    ):
+        raise ValueError("Invalid home sensor topic")
+    sensor_type = HOME_SENSOR_TYPES.get(parts[7])
+    if sensor_type is None:
+        raise ValueError("Unsupported home sensor measurement")
+    return parts[4], sensor_type
+
+
+def normalize_esp_sensor_payload(
+    payload: bytes,
+    *,
+    device_id: str,
+    sensor_type: str,
+    gateway_id: str,
+) -> dict[str, Any]:
+    """Validate a per-sensor ESP payload and adapt it to the aggregate schema."""
+    reading = EspSensorPayload.model_validate_json(payload)
+    value = reading.value
+    if sensor_type == "motion":
+        if isinstance(value, bool):
+            value = float(value)
+        elif isinstance(value, (int, float)) and value in (0, 1):
+            value = float(value)
+        else:
+            raise ValueError("Motion sensor value must be boolean or 0/1")
+    elif isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{sensor_type} sensor value must be numeric")
+
+    telemetry = TelemetryPayload(
+        gateway_id=gateway_id,
+        device_id=device_id,
+        timestamp=reading.timestamp,
+        values={sensor_type: float(value)},
+    )
+    return telemetry.model_dump(mode="json", exclude_none=True)
 
 
 def coerce_switch_state(payload: dict[str, Any]) -> bool | None:
@@ -90,8 +151,11 @@ class MqttService:
         )
         client.subscribe(f"{gateway_topic}/telemetry", qos=1)
         client.subscribe(f"{gateway_topic}/alerts", qos=1)
+        client.subscribe("home/v1/+/+/+/telemetry/+/+", qos=1)
         client.subscribe("home/v1/+/+/+/state/#", qos=1)
-        LOG.info("Subscribed to MQTT telemetry, alerts, and ESP32 state ACKs")
+        LOG.info(
+            "Subscribed to aggregate and per-sensor telemetry, alerts, and device state"
+        )
 
     def _on_disconnect(self, _client: mqtt.Client, _userdata: Any, _disconnect_flags: Any, reason_code: Any, _properties: Any) -> None:
         self.connected = False
@@ -115,13 +179,27 @@ class MqttService:
                     mode="json", exclude_none=True
                 )
                 event = self._store_esp_state(topic, payload)
+            elif topic.startswith("home/v1/") and "/telemetry/" in topic:
+                device_id, sensor_type = parse_home_sensor_topic(topic)
+                payload = normalize_esp_sensor_payload(
+                    message.payload,
+                    device_id=device_id,
+                    sensor_type=sensor_type,
+                    gateway_id=self.settings.mqtt_gateway_id,
+                )
+                event = self._store_telemetry(payload, device_kind="esp32")
             else:
                 return
             asyncio.run_coroutine_threadsafe(self.websocket_manager.broadcast(event), self.event_loop)
         except Exception:
             LOG.exception("Failed to handle MQTT message on %s", message.topic)
 
-    def _store_telemetry(self, payload: dict[str, Any]) -> dict[str, Any]:
+    def _store_telemetry(
+        self,
+        payload: dict[str, Any],
+        *,
+        device_kind: str = "stm32",
+    ) -> dict[str, Any]:
         device_id = str(payload["device_id"])
         gateway_id = str(payload["gateway_id"])
         raw_time = payload.get("timestamp")
@@ -144,9 +222,15 @@ class MqttService:
         with SessionLocal() as db:
             device = db.get(Device, device_id)
             if device is None:
-                device = Device(id=device_id, gateway_id=gateway_id, name=device_id, kind="stm32")
+                device = Device(
+                    id=device_id,
+                    gateway_id=gateway_id,
+                    name=device_id,
+                    kind=device_kind,
+                )
                 db.add(device)
             device.gateway_id = gateway_id
+            device.kind = device_kind
             device.is_online = True
             device.last_seen_at = measured_at
             if isinstance(actuators.get("fan"), bool):
@@ -222,6 +306,7 @@ class MqttService:
                     kind="esp32",
                 )
                 db.add(device)
+            device.kind = "esp32"
             device.is_online = True
             device.last_seen_at = measured_at
             if "fan" in actuators:

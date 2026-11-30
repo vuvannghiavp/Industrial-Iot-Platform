@@ -22,6 +22,7 @@ def test_parse_home_state_topic(topic: str, expected: tuple[str, str]) -> None:
         "smarthome/home/gateway/state/fan",
         "home/v1/7/bedroom/esp32-01/telemetry/fan",
         "home/v1/7/bedroom/esp32-01/state/unknown",
+        "home/v1/user-01/bedroom/esp32-01/state/fan",
     ],
 )
 def test_reject_invalid_home_state_topic(topic: str) -> None:

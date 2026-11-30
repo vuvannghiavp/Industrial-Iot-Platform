@@ -39,11 +39,16 @@ Mosquitto ACL uses that username to scope `home/v1` access to the owner's
 topics. Give each MCU and gateway for that owner the same local broker
 credentials.
 
-The gateway reads the fan and light output coils from Modbus every poll.
+The gateway reads STM32 holding registers through Modbus RTU (function 03):
+registers 0-3 contain temperature, humidity, illuminance, and motion; register
+4 contains light state and register 5 fan state. Temperature and humidity use a 0.1 scale.
+The UART is 9600 baud, 8E1. Actuator commands write registers 4-5 with
+function 06.
 Changed states and successful command writes are immediately queued to the
 same telemetry topic in the `actuators` object; regular sensor aggregates also
-include both current coil states. FastAPI stores these states on the device
-record and broadcasts them to the dashboard over WebSocket. The dashboard
+include both current actuator states. A command is confirmed only when the
+register read-back matches the requested value. FastAPI stores these states on
+the device record and broadcasts them to the dashboard over WebSocket. The dashboard
 therefore follows Node-RED automatic commands as well as commands sent from
 the UI, without treating MQTT publish acceptance as hardware confirmation.
 
@@ -51,7 +56,7 @@ The Node-RED temperature rule turns the fan on above 35°C and off below 25°C.
 Sensor telemetry is averaged across ten successful reads (about 20 seconds at
 the default two-second poll interval), so the rule evaluates each published
 average rather than every raw sensor read. It publishes a command only when
-the fan needs to change state; the subsequent Modbus coil report is what
+the fan needs to change state; the subsequent Modbus register read-back is what
 updates the device state in PostgreSQL and the dashboard.
 
 ## Local broker security
@@ -75,8 +80,10 @@ first user and `mosquitto_passwd` for each additional user. Do not commit the
 generated password file or real credentials. The main configuration expects
 the ACL at `/etc/mosquitto/acl`; install `mosquitto.acl` at that path. Add a
 `user <USER_ID>` section for every owner that needs a local-broker permission;
-the `%u` ACL patterns already scope new local topics to each owner's matching
-user ID.
+the aggregate telemetry permission must use the same numeric ID as the
+gateway's `USER_ID`. The `%u` ACL patterns scope home topics to that same
+owner ID. The checked-in `user 1` entry matches the workspace's example
+gateway configuration; update it if the deployed backend user ID differs.
 
 Set `USER_ID` and `LOCAL_MQTT_PASSWORD` in the gateway process environment.
 For Node-RED cloud commands and the legacy aggregate rule, set
@@ -115,9 +122,12 @@ Sensor telemetry is split by sensor and measurement, for example
 Commands use one topic per target, for example
 `home/v1/7/bedroom/esp32-bedroom-01/command/fan`, with
 `{"action":"turn_on","target":"fan"}` as the payload. The gateway subscribes
-only to its configured device's command topics. The ESP32 uses the same
-`command/fan` path with `{"state":"ON"}` or `{"state":"OFF"}`; its fan control
-is on/off only.
+to its configured device's command subtree. For STM32 light control it also
+accepts the ESP32-compatible
+`.../command/led/control` topic with `{"state":true}` or `{"state":false}`,
+then translates that command to holding register 4. `command/fan` and
+`command/light` use the `action`/`target` schema. Light-mode commands are
+ESP32-only; the API rejects them for STM32 devices.
 
 Cloud commands routed by Node-RED retain their 32-character hexadecimal
 `command_id`. After applying a fan, light, or light-mode command, the ESP32
@@ -138,10 +148,11 @@ and availability topics to the VPS. It continues subscribing only to the legacy
 gateway command topic. VPS commands arrive locally on
 `smarthome/home-01/pi-gateway-01/command`; Node-RED validates them and forwards
 them to the matching `home/v1/<USER_ID>/<ROOM_ID>/<DEVICE_ID>/command/<target>`
-topic. FastAPI processes the legacy aggregate telemetry and the ESP32
-`home/v1/.../state/#` ACK topics. Per-sensor `home/v1/.../telemetry/#` topics are
-forwarded for Node-RED/local consumers but are not yet persisted individually by
-FastAPI; the legacy aggregate remains the backend sensor-ingestion path.
+topic. FastAPI processes the legacy aggregate telemetry, individual ESP32
+`home/v1/.../telemetry/<sensor_id>/<measurement>` readings, and
+`home/v1/.../state/#` ACK topics. Individual ESP readings are normalized to the
+backend sensor types (`occupancy` becomes `motion`) before persistence and
+WebSocket broadcast.
 
 If `SITE_ID` or `GATEWAY_ID` changes in the gateway environment, update the
 bridge topic mappings, local ACL, Node-RED flow, and VPS Mosquitto ACL together.
@@ -159,7 +170,7 @@ python serial_to_mqtt.py
 Make sure the OS account running the gateway can access the RS485 device and
 write to the outbox directory.
 
-The persistence path in `mosquitto.conf` matches the official Mosquitto
-container layout; mount `/mosquitto/data` to persistent storage. For a native
-package installation, change it to that package's writable persistence
-directory.
+For a native Mosquitto installation, keep `persistence_location` in the
+distribution's main config only; this drop-in intentionally does not set it.
+For a container deployment, define the container persistence path in the
+container's main config and ensure it is configured only once.

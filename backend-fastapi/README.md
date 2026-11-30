@@ -61,10 +61,14 @@ bind vào loopback để truy cập qua SSH tunnel; HTTP và MQTTS được Trae
 | WS | `/ws/telemetry` | User/Admin | Realtime telemetry và trạng thái |
 
 Lệnh điều khiển trả `202 Accepted`; đây chưa phải xác nhận phần cứng. Với STM32,
-gateway đọc lại Modbus coil rồi gửi `confirmed/failed`. Với ESP32, firmware phát
+gateway đọc lại Modbus holding register rồi gửi `confirmed/failed`. Với ESP32, firmware phát
 ACK trên `home/v1/<user>/<room>/<device>/state/#` kèm đúng `command_id` sau khi
 xử lý GPIO hoặc chế độ đèn. Backend đối chiếu thiết bị, target và `command_id`;
 lệnh chưa có phản hồi sẽ thành `timed_out` sau `COMMAND_TIMEOUT_SECONDS`.
+
+FastAPI nhận cả aggregate telemetry của Pi gateway và telemetry ESP32 theo
+topic `home/v1/<user>/<room>/<device>/telemetry/<sensor_id>/<measurement>`.
+`occupancy` được chuẩn hóa thành sensor type `motion` trước khi lưu.
 
 ## Health và kiểm thử
 

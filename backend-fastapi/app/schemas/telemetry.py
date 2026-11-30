@@ -4,7 +4,16 @@ from datetime import UTC, datetime, timedelta
 
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictFloat,
+    StrictInt,
+    field_validator,
+    model_validator,
+)
 
 
 def validate_event_timestamp(value: datetime | None) -> datetime | None:
@@ -71,6 +80,17 @@ class TelemetryPayload(BaseModel):
             if not minimum <= value <= maximum:
                 raise ValueError(f"{sensor_type} is outside its physical range")
         return values
+
+
+class EspSensorPayload(BaseModel):
+    """One ESP32 sensor reading published on a home telemetry topic."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    value: StrictBool | StrictFloat | StrictInt
+    timestamp: datetime | None = None
+
+    _validate_timestamp = field_validator("timestamp")(validate_event_timestamp)
 
 
 class AlertPayload(BaseModel):

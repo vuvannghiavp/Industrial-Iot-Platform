@@ -8,7 +8,7 @@ pattern write home/v1/%u/+/+/availability
 # The shared %u patterns above scope local topics to each username.
 
 
-user user-01
+user 1
 topic write smarthome/home-01/pi-gateway-01/telemetry
 
 user node_red

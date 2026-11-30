@@ -219,6 +219,11 @@ def set_light_mode(
     device = db.get(Device, device_id)
     if device is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Device not found")
+    if device.kind != "esp32":
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Light mode commands are only supported by ESP32 devices",
+        )
     if not device.is_online:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,

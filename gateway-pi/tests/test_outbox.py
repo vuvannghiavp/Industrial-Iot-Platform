@@ -1,4 +1,6 @@
 import importlib.util
+import json
+import queue
 import sys
 import types
 from pathlib import Path
@@ -60,3 +62,133 @@ def test_outbox_atomically_moves_samples_to_fifo(tmp_path: Path) -> None:
     second = outbox.oldest()
     assert second is not None
     assert second[1].startswith("home/v1/")
+
+
+class FakeModbusResponse:
+    def __init__(self, registers: list[int]) -> None:
+        self.registers = registers
+
+    def isError(self) -> bool:
+        return False
+
+
+class FakeModbus:
+    def __init__(self, *, ignore_writes: bool = False) -> None:
+        self.writes: list[tuple[int, int]] = []
+        self.actuators = {4: 1, 5: 0}
+        self.ignore_writes = ignore_writes
+
+    def read_holding_registers(
+        self,
+        *,
+        address: int,
+        count: int,
+        device_id: int,
+    ) -> FakeModbusResponse:
+        assert device_id == 1
+        if address == 0 and count == 4:
+            return FakeModbusResponse([0xFFF6, 650, 123, 1])
+        if address == 4 and count == 2:
+            return FakeModbusResponse([self.actuators[4], self.actuators[5]])
+        raise AssertionError(f"Unexpected register read: {address=}, {count=}")
+
+    def write_register(
+        self,
+        *,
+        address: int,
+        value: int,
+        device_id: int,
+    ) -> FakeModbusResponse:
+        assert device_id == 1
+        self.writes.append((address, value))
+        if not self.ignore_writes:
+            self.actuators[address] = value
+        return FakeModbusResponse([])
+
+
+def test_gateway_reads_stm32_holding_registers() -> None:
+    gateway_module = load_gateway_module()
+    collector = object.__new__(gateway_module.GatewayCollector)
+    collector.modbus = FakeModbus()
+
+    assert collector.read_sample() == {
+        "temperature": -1.0,
+        "humidity": 65.0,
+        "illuminance": 123.0,
+        "motion": 1.0,
+    }
+    assert collector.read_actuator_states() == {"fan": False, "light": True}
+
+
+def test_gateway_accepts_esp_light_control_topic_as_modbus_register_command(
+    monkeypatch,
+) -> None:
+    gateway_module = load_gateway_module()
+    monkeypatch.setattr(
+        gateway_module,
+        "HOME_DEVICE_TOPIC",
+        "home/v1/7/bedroom/stm32-bedroom-01",
+    )
+    collector = object.__new__(gateway_module.GatewayCollector)
+    collector.commands = queue.Queue()
+    message = types.SimpleNamespace(
+        topic="home/v1/7/bedroom/stm32-bedroom-01/command/led/control",
+        payload=json.dumps(
+            {"state": True, "command_id": "a" * 32}
+        ).encode(),
+    )
+
+    collector._on_mqtt_message(None, None, message)
+
+    assert collector.commands.get_nowait() == {
+        "action": "turn_on",
+        "target": "light",
+        "command_id": "a" * 32,
+    }
+
+
+def test_gateway_writes_stm32_actuator_holding_register() -> None:
+    gateway_module = load_gateway_module()
+    collector = object.__new__(gateway_module.GatewayCollector)
+    collector.modbus = FakeModbus()
+    collector.actuator_states = {}
+    published: list[tuple[dict[str, bool], dict[str, str | None]]] = []
+
+    def publish(states, **kwargs):
+        published.append((states, kwargs))
+        return True
+
+    collector.publish_actuator_states = publish
+    collector.handle_command(
+        {"action": "turn_on", "target": "fan", "command_id": "a" * 32}
+    )
+
+    assert collector.modbus.writes == [(5, 1)]
+    assert published == [
+        (
+            {"fan": True, "light": True},
+            {"command_id": "a" * 32, "command_status": "confirmed"},
+        )
+    ]
+
+
+def test_gateway_does_not_confirm_command_when_register_readback_disagrees() -> None:
+    gateway_module = load_gateway_module()
+    collector = object.__new__(gateway_module.GatewayCollector)
+    collector.modbus = FakeModbus(ignore_writes=True)
+    collector.actuator_states = {}
+    published: list[tuple[dict[str, bool], dict[str, str | None]]] = []
+
+    def publish(states, **kwargs):
+        published.append((states, kwargs))
+        return True
+
+    collector.publish_actuator_states = publish
+    collector.handle_command(
+        {"action": "turn_on", "target": "fan", "command_id": "a" * 32}
+    )
+
+    assert published[-1][1]["command_status"] == "failed"
+    assert published[-1][1]["command_error"] == (
+        "Read-back state did not match the requested value"
+    )

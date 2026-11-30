@@ -98,6 +98,12 @@ static bool sync_clock_for_telemetry_timestamps(void)
 
 bool wifi_init_sta(void)
 {
+    if (EXAMPLE_ESP_WIFI_SSID[0] == '\0' || EXAMPLE_ESP_WIFI_PASS[0] == '\0')
+    {
+        ESP_LOGE(TAG, "Configure the Wi-Fi SSID and password before connecting");
+        return false;
+    }
+
     s_wifi_event_group = xEventGroupCreate();
 
     ESP_ERROR_CHECK(esp_netif_init());
@@ -141,14 +147,12 @@ bool wifi_init_sta(void)
 
     if (bits & WIFI_CONNECTED_BIT)
     {
-        ESP_LOGI(TAG, "connected to ap SSID:%s password:%s",
-                 EXAMPLE_ESP_WIFI_SSID, EXAMPLE_ESP_WIFI_PASS);
+        ESP_LOGI(TAG, "Connected to the configured Wi-Fi access point");
         return true;
     }
     else if (bits & WIFI_FAIL_BIT)
     {
-        ESP_LOGI(TAG, "Failed to connect to SSID:%s, password:%s",
-                 EXAMPLE_ESP_WIFI_SSID, EXAMPLE_ESP_WIFI_PASS);
+        ESP_LOGE(TAG, "Failed to connect to the configured Wi-Fi access point");
         return false;
     }
     else

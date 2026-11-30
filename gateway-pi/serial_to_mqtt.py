@@ -43,7 +43,7 @@ DEVICE_ID = os.getenv("DEVICE_ID", "")
 HOME_DEVICE_TOPIC = f"home/v1/{USER_ID}/{ROOM_ID}/{DEVICE_ID}"
 TELEMETRY_TOPIC = f"{HOME_DEVICE_TOPIC}/telemetry"
 STATE_TOPIC = f"{HOME_DEVICE_TOPIC}/state"
-COMMAND_TOPIC = f"{HOME_DEVICE_TOPIC}/command/+"
+COMMAND_TOPIC = f"{HOME_DEVICE_TOPIC}/command/#"
 CLOUD_TELEMETRY_TOPIC = f"smarthome/{SITE_ID}/{GATEWAY_ID}/telemetry"
 OUTBOX_PATH = Path(os.getenv(
     "GATEWAY_OUTBOX_PATH",
@@ -56,7 +56,7 @@ REGISTER_MAP: dict[str, tuple[int, float]] = {
     "illuminance": (2, 1.0),
     "motion": (3, 1.0),
 }
-COIL_MAP = {"fan": 0, "light": 1}
+ACTUATOR_REGISTER_MAP = {"fan": 5, "light": 4}
 SENSOR_TOPIC_MAP = {
     "temperature": (
         os.getenv("TEMPERATURE_SENSOR_ID", "temperature-01"),
@@ -221,10 +221,19 @@ class GatewayCollector:
     def __init__(self) -> None:
         if not MQTT_USERNAME or not MQTT_PASSWORD:
             raise ValueError("USER_ID and LOCAL_MQTT_PASSWORD must be configured")
+        if (
+            not USER_ID.isascii()
+            or not USER_ID.isdecimal()
+            or int(USER_ID) <= 0
+            or str(int(USER_ID)) != USER_ID
+        ):
+            raise ValueError("USER_ID must be the positive numeric backend user ID")
         topic_ids = {
             "USER_ID": USER_ID,
             "ROOM_ID": ROOM_ID,
             "DEVICE_ID": DEVICE_ID,
+            "SITE_ID": SITE_ID,
+            "GATEWAY_ID": GATEWAY_ID,
             **{
                 f"{sensor_type.upper()}_SENSOR_ID": sensor_config[0]
                 for sensor_type, sensor_config in SENSOR_TOPIC_MAP.items()
@@ -253,7 +262,7 @@ class GatewayCollector:
         self.modbus = DirectionControlledModbusSerialClient(
             port=SERIAL_PORT,
             baudrate=BAUDRATE,
-            parity="N",
+            parity="E",
             stopbits=1,
             bytesize=8,
             timeout=1,
@@ -319,20 +328,30 @@ class GatewayCollector:
             if not message.topic.startswith(topic_prefix):
                 LOG.warning("Ignoring command on unexpected topic %s", message.topic)
                 return
-            topic_target = message.topic[len(topic_prefix):]
-            if "/" in topic_target or topic_target not in COIL_MAP:
+            command_path = message.topic[len(topic_prefix):]
+            if command_path == "led/control":
+                topic_target = "light"
+            elif command_path in ACTUATOR_REGISTER_MAP:
+                topic_target = command_path
+            else:
                 LOG.warning("Ignoring command for unsupported target on %s", message.topic)
                 return
             payload = json.loads(message.payload.decode("utf-8"))
             if not isinstance(payload, dict):
                 raise ValueError("Command payload must be a JSON object")
-            action = payload.get("action")
+            if command_path == "led/control":
+                state = payload.get("state")
+                if type(state) is not bool:
+                    raise ValueError("LED control state must be a boolean")
+                action = "turn_on" if state else "turn_off"
+            else:
+                action = payload.get("action")
             target = payload.get("target", topic_target)
             if (
                 not isinstance(action, str)
                 or action not in {"turn_on", "turn_off"}
                 or not isinstance(target, str)
-                or target not in COIL_MAP
+                or target not in ACTUATOR_REGISTER_MAP
                 or target != topic_target
             ):
                 raise ValueError("Unsupported command action or target")
@@ -356,7 +375,7 @@ class GatewayCollector:
             LOG.warning("Ignoring invalid command on %s: %s", message.topic, exc)
 
     def read_sample(self) -> dict[str, float] | None:
-        response = self.modbus.read_input_registers(
+        response = self.modbus.read_holding_registers(
             address=0, count=len(REGISTER_MAP), device_id=SLAVE_ID
         )
         if response.isError():
@@ -375,14 +394,29 @@ class GatewayCollector:
         return sample
 
     def read_actuator_states(self) -> dict[str, bool] | None:
-        response = self.modbus.read_coils(address=0, count=len(COIL_MAP), device_id=SLAVE_ID)
+        register_start = min(ACTUATOR_REGISTER_MAP.values())
+        response = self.modbus.read_holding_registers(
+            address=register_start,
+            count=len(ACTUATOR_REGISTER_MAP),
+            device_id=SLAVE_ID,
+        )
         if response.isError():
-            LOG.warning("Modbus coil read failed: %s", response)
+            LOG.warning("Modbus actuator register read failed: %s", response)
             return None
-        if len(response.bits) < len(COIL_MAP):
-            LOG.warning("Modbus returned %s coils; expected %s", len(response.bits), len(COIL_MAP))
+        if len(response.registers) < len(ACTUATOR_REGISTER_MAP):
+            LOG.warning(
+                "Modbus returned %s actuator registers; expected %s",
+                len(response.registers),
+                len(ACTUATOR_REGISTER_MAP),
+            )
             return None
-        return {target: bool(response.bits[address]) for target, address in COIL_MAP.items()}
+        if any(value not in (0, 1) for value in response.registers):
+            LOG.warning("Modbus actuator registers must contain only 0 or 1")
+            return None
+        return {
+            target: bool(response.registers[address - register_start])
+            for target, address in ACTUATOR_REGISTER_MAP.items()
+        }
 
     def publish_actuator_states(
         self,
@@ -518,13 +552,13 @@ class GatewayCollector:
             LOG.info("Broker acknowledged telemetry outbox item %s", message_id)
 
     def handle_command(self, command: dict[str, str]) -> None:
-        address = COIL_MAP[command["target"]]
+        address = ACTUATOR_REGISTER_MAP[command["target"]]
         value = command["action"] == "turn_on"
         command_id = command["command_id"] or None
         try:
-            response = self.modbus.write_coil(
+            response = self.modbus.write_register(
                 address=address,
-                value=value,
+                value=int(value),
                 device_id=SLAVE_ID,
             )
         except (OSError, RuntimeError, ModbusException) as exc:
@@ -544,7 +578,12 @@ class GatewayCollector:
                 command_error=str(response)[:500],
             )
             return
-        LOG.info("Executed %s for %s on Modbus coil %s", command["action"], command["target"], address)
+        LOG.info(
+            "Executed %s for %s on Modbus holding register %s",
+            command["action"],
+            command["target"],
+            address,
+        )
         states = self.read_actuator_states()
         if states is None:
             LOG.error("Could not confirm actuator state after command for %s", command["target"])
@@ -553,6 +592,18 @@ class GatewayCollector:
                 command_id=command_id,
                 command_status="failed",
                 command_error="Could not read back actuator state",
+            )
+            return
+        if states.get(command["target"]) is not value:
+            LOG.error(
+                "Actuator state did not match requested value for %s",
+                command["target"],
+            )
+            self.publish_actuator_states(
+                states,
+                command_id=command_id,
+                command_status="failed",
+                command_error="Read-back state did not match the requested value",
             )
             return
         if self.publish_actuator_states(

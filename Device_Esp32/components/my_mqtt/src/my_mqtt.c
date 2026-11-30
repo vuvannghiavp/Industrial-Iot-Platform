@@ -582,9 +582,36 @@ void publish_status(void)
     cJSON_Delete(status);
 }
 
+static bool is_valid_owner_id(const char *owner_id)
+{
+    if (owner_id == NULL || owner_id[0] < '1' || owner_id[0] > '9')
+    {
+        return false;
+    }
+    for (const char *character = owner_id + 1; *character != '\0'; character++)
+    {
+        if (*character < '0' || *character > '9')
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
 void mqtt_app_start(void)
 {
     static char availability_topic[256];
+    if (!is_valid_owner_id(CONFIG_HOME_USER_ID))
+    {
+        ESP_LOGE(TAG, "HOME_USER_ID must be a positive numeric backend user ID");
+        return;
+    }
+    if (!valid_topic_id(CONFIG_HOME_ROOM_ID) ||
+        !valid_topic_id(CONFIG_HOME_DEVICE_ID))
+    {
+        ESP_LOGE(TAG, "HOME_ROOM_ID and HOME_DEVICE_ID must be valid topic segments");
+        return;
+    }
     if (strncmp(CONFIG_HOME_MQTT_BROKER_URI, "mqtt://", 7) != 0)
     {
         ESP_LOGE(TAG, "Local Pi broker must use mqtt:// without TLS certificates");

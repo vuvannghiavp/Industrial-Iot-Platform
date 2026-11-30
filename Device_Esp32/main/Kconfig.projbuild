@@ -2,11 +2,11 @@ menu "Home MQTT Settings"
 
 config HOME_ROOM_ID
     string "Room ID"
-    default "living-room-01"
+    default ""
 
 config HOME_DEVICE_ID
     string "Device ID"
-    default "esp32-01"
+    default ""
 
 config HOME_TEMPERATURE_SENSOR_ID
     string "Temperature sensor ID"
@@ -29,24 +29,29 @@ config HOME_MQTT_BROKER_URI
     default "mqtt://192.168.100.188:1883"
 
 config HOME_USER_ID
-    string "Home owner user ID-username"
-    default "user-01"
+    string "Home owner backend user ID (also MQTT username)"
+    default ""
+    help
+        Set this to the positive numeric backend user ID. The same value is used
+        as the MQTT username and the home topic owner segment.
 
 config HOME_MQTT_PASSWORD
     string "Local Mosquitto password"
-    default "9xbVzGSeK5xN8dOhdgKph3q6E1JkRl8KuyQ0g8mKlx8"
+    default ""
+    help
+        Enter this value in menuconfig for local builds. Do not commit credentials.
 
 config ESP_WIFI_SSID
     string "WiFi SSID"
-    default "Wiinvent tang 3"
+    default ""
     help
-        SSID (network name) for the example to connect to.
+        Set the SSID in menuconfig. Do not commit network-specific settings.
 
 config ESP_WIFI_PASSWORD
     string "WiFi Password"
-    default "Wiinvent@123"
+    default ""
     help
-        WiFi password (WPA or WPA2) for the example to use.
+        Set the WiFi password in menuconfig. Do not commit credentials.
 
 config ESP_MAXIMUM_RETRY
     int "Maximum retry"

@@ -69,9 +69,9 @@ Không mở `dist/index.html` trực tiếp bằng `file://`; frontend cần HTT
    - Khi gọi `POST /api/v1/devices/{device_id}/control` với `{ "action": "turn_on" | "turn_off", "target": "fan" | "light" }`, mã phản hồi `HTTP 202 Accepted` chỉ xác nhận **backend đã nhận lệnh để publish lên MQTT**, không có nghĩa thiết bị vật lý đã thực thi thành công.
    - Giao diện tách biệt rõ 2 trường trên từng bộ điều khiển:
      - **Trạng thái lệnh mong muốn (Từ UI)**: Hiển thị `Đã gửi lệnh BẬT/TẮT / Đang chờ xác nhận (HTTP 202)`.
-     - **Trạng thái thiết bị (Phần cứng)**: Cập nhật ON/OFF từ `actuators` trong telemetry. Nhánh STM32 dùng kết quả gateway đọc lại Modbus coil; nhánh ESP32 dùng MQTT state ACK do firmware phát sau khi xử lý GPIO. ACK được đối chiếu bằng `command_id`; lệnh đổi chế độ đèn cũng chuyển sang `confirmed/failed` theo ACK của ESP32.
+     - **Trạng thái thiết bị (Phần cứng)**: Cập nhật ON/OFF từ `actuators` trong telemetry. Nhánh STM32 dùng kết quả gateway đọc lại Modbus holding register; nhánh ESP32 dùng MQTT state ACK do firmware phát sau khi xử lý GPIO. ACK được đối chiếu bằng `command_id`; lệnh đổi chế độ đèn cũng chuyển sang `confirmed/failed` theo ACK của ESP32.
    - Khi chưa có telemetry/state ACK, UI hiển thị `Chưa rõ`; backend giữ trạng thái phần cứng cuối trong `devices.fan_state`/`devices.light_state`.
-   - Đây vẫn là xác nhận ở tầng phần mềm/đầu ra điều khiển: Modbus coil hoặc giá trị GPIO được firmware báo lại không phải phép đo điện áp hay chuyển động cơ khí độc lập của actuator.
+   - Đây vẫn là xác nhận ở tầng phần mềm/đầu ra điều khiển: giá trị Modbus holding register hoặc GPIO được firmware báo lại không phải phép đo điện áp hay chuyển động cơ khí độc lập của actuator.
 2. **Trạng thái Online/Offline độc lập với trạng thái công tắc**:
    - Backend đánh dấu thiết bị `Offline` sau 60 giây không nhận telemetry (có thể cấu hình qua `DEVICE_OFFLINE_TIMEOUT_SECONDS`) và phát sự kiện WebSocket cập nhật dashboard; không suy diễn trạng thái quạt/đèn từ trạng thái kết nối.
 3. **Danh sách thiết bị phụ thuộc vào gói Telemetry đầu tiên**:
