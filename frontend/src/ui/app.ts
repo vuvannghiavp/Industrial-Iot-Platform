@@ -16,8 +16,7 @@ import {
   SensorReading,
   SensorType,
 } from '../types/api';
-import { getAppConfig, setRuntimeApiBaseUrl, deriveWsBaseUrl } from '../config/env';
-import { SmartHomeApiClient } from '../services/apiClient';
+import { getAppConfig } from '../config/env';
 import { SessionExpiryMonitor } from '../services/sessionExpiry';
 import { TelemetryWebSocketClient } from '../services/wsClient';
 
@@ -124,7 +123,6 @@ function renderNocturneBackdropSvg(): string {
 export class SmartHomeDashboardApp {
   private readonly root: HTMLElement;
   private readonly store: DashboardStore;
-  private readonly apiClient: SmartHomeApiClient;
   private readonly wsClient: TelemetryWebSocketClient;
   private readonly sessionExpiryMonitor: SessionExpiryMonitor;
   private clockTimer: ReturnType<typeof setInterval> | null = null;
@@ -137,13 +135,11 @@ export class SmartHomeDashboardApp {
   constructor(
     root: HTMLElement,
     store: DashboardStore,
-    apiClient: SmartHomeApiClient,
     wsClient: TelemetryWebSocketClient,
     sessionExpiryMonitor: SessionExpiryMonitor
   ) {
     this.root = root;
     this.store = store;
-    this.apiClient = apiClient;
     this.wsClient = wsClient;
     this.sessionExpiryMonitor = sessionExpiryMonitor;
   }
@@ -218,22 +214,19 @@ export class SmartHomeDashboardApp {
   }
 
   private renderLoginView(state: DashboardState): void {
-    const config = getAppConfig();
     this.root.innerHTML = `
       <div class="login-viewport">
         ${renderNocturneBackdropSvg()}
         <div class="login-card">
-          <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:18px;">
+          <div style="margin-bottom:18px;">
             <span class="brand-name">Nocturne</span>
-            <span class="mode-indicator-tag live">FastAPI Smart Home</span>
           </div>
 
-          <div class="hero-overline">HỆ THỐNG GIÁM SÁT & ĐIỀU KHIỂN IOT</div>
           <h1 style="font-size:26px;font-weight:600;margin-bottom:6px;letter-spacing:-0.02em;">
-            Đăng nhập Trạm Điều Khiển
+            Đăng nhập
           </h1>
           <p style="color:var(--text-secondary);font-size:13px;margin-bottom:20px;">
-            Xác thực qua <code>POST /api/v1/auth/login</code> để nhận dữ liệu cảm biến và điều khiển thiết bị qua MQTT/WebSocket.
+            Đăng nhập để tiếp tục.
           </p>
 
           ${
@@ -254,45 +247,32 @@ export class SmartHomeDashboardApp {
 
           <form id="login-form" novalidate>
             <div class="form-group">
-              <label class="form-label" for="api-base-url-input">
-                Backend API Base URL (<code>VITE_API_BASE_URL</code>)
-              </label>
-              <input
-                id="api-base-url-input"
-                class="form-input"
-                type="url"
-                value="${escapeHtml(config.apiBaseUrl)}"
-                placeholder="http://localhost:8000"
-                required
-              />
-            </div>
-
-            <div class="form-group">
-              <label class="form-label" for="login-email-input">
-                Email đăng nhập (gửi qua trường <code>username</code>)
-              </label>
+              <label class="form-label" for="login-email-input">Email</label>
               <input
                 id="login-email-input"
                 class="form-input"
                 type="email"
                 autocomplete="username"
-                placeholder="admin@example.com"
+                placeholder="name@example.com"
                 required
               />
             </div>
 
             <div class="form-group">
-              <label class="form-label" for="login-password-input">
-                Mật khẩu (<code>password</code>)
-              </label>
+              <label class="form-label" for="login-password-input">Mật khẩu</label>
               <input
                 id="login-password-input"
                 class="form-input"
                 type="password"
                 autocomplete="current-password"
                 placeholder="••••••••"
+                aria-describedby="login-password-hint"
                 required
               />
+              <p id="login-password-hint" class="form-hint">
+                Mật khẩu mới cần 8–128 ký tự, gồm ít nhất 1 chữ thường, 1 chữ hoa và 1 chữ số.
+                Quy tắc này áp dụng khi tạo hoặc đổi mật khẩu; đăng nhập dùng mật khẩu đã lưu.
+              </p>
             </div>
 
             <button
@@ -301,23 +281,9 @@ export class SmartHomeDashboardApp {
               style="width:100%;justify-content:center;padding:10px 16px;font-size:13.5px;margin-top:4px;"
               ${state.authLoading ? 'disabled' : ''}
             >
-              ${state.authLoading ? 'Đang xác thực với Backend...' : 'Đăng nhập chế độ API Thật'}
+              ${state.authLoading ? 'Đang đăng nhập...' : 'Đăng nhập'}
             </button>
           </form>
-
-          <div style="margin-top:22px;padding-top:18px;border-top:1px solid var(--border-subtle);">
-            <div style="font-size:12px;color:var(--text-secondary);margin-bottom:10px;">
-              Chưa bật FastAPI server tại <code>localhost:8000</code>? Bạn có thể mở chế độ xem thử giao diện với dữ liệu mô phỏng tách biệt hoàn toàn:
-            </div>
-            <button
-              type="button"
-              id="enter-simulation-btn"
-              class="btn-pill turn-off"
-              style="width:100%;justify-content:center;padding:9px 14px;"
-            >
-              Mở chế độ “Dữ liệu mô phỏng” (Demo Sandbox)
-            </button>
-          </div>
         </div>
       </div>
     `;
@@ -325,24 +291,12 @@ export class SmartHomeDashboardApp {
     const form = this.root.querySelector('#login-form') as HTMLFormElement | null;
     form?.addEventListener('submit', (ev) => {
       ev.preventDefault();
-      const urlInput = this.root.querySelector('#api-base-url-input') as HTMLInputElement | null;
       const emailInput = this.root.querySelector('#login-email-input') as HTMLInputElement | null;
       const passInput = this.root.querySelector('#login-password-input') as HTMLInputElement | null;
-
-      if (urlInput && urlInput.value.trim()) {
-        const updated = setRuntimeApiBaseUrl(urlInput.value.trim());
-        this.apiClient.setBaseUrl(updated.apiBaseUrl);
-        this.wsClient.setWsBaseUrl(deriveWsBaseUrl(updated.apiBaseUrl));
-      }
 
       const email = emailInput?.value || '';
       const password = passInput?.value || '';
       void this.store.loginLive(email, password);
-    });
-
-    const simBtn = this.root.querySelector('#enter-simulation-btn');
-    simBtn?.addEventListener('click', () => {
-      this.store.enterSimulationMode();
     });
   }
 

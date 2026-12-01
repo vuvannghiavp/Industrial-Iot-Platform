@@ -34,6 +34,12 @@ OpenAPI: `http://127.0.0.1:8000/docs`.
 Alembic là nguồn duy nhất được phép thay đổi schema. Ứng dụng không gọi
 `create_all()` hoặc tự chạy DDL khi startup.
 
+Bootstrap admin chỉ tạo tài khoản nếu email cấu hình chưa tồn tại. Để thay
+admin hiện tại, đặt `BOOTSTRAP_ADMIN_EMAIL` và mật khẩu đủ chính sách, rồi bật
+`BOOTSTRAP_ADMIN_REPLACE_EXISTING=true` cho lần khởi động có chủ đích. Trong
+cùng transaction, admin cũ sẽ bị hạ role, vô hiệu hóa và thu hồi refresh token.
+Sau khi xác nhận đăng nhập được bằng tài khoản mới, tắt cờ này.
+
 ## Chạy bằng Docker Compose
 
 ```powershell

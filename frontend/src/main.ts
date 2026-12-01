@@ -38,7 +38,7 @@ export function bootstrapApp(rootElement?: HTMLElement): SmartHomeDashboardApp {
   const sessionExpiryMonitor = new SessionExpiryMonitor(tokenStore, (reason) => {
     store.handleSessionExpired(reason);
   });
-  const app = new SmartHomeDashboardApp(target, store, apiClient, wsClient, sessionExpiryMonitor);
+  const app = new SmartHomeDashboardApp(target, store, wsClient, sessionExpiryMonitor);
   app.mount();
   return app;
 }

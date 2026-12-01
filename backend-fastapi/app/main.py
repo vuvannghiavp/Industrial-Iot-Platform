@@ -24,8 +24,9 @@ from app.api import websocket as ws_router
 from app.core.config import get_settings
 from app.core.database import SessionLocal, engine
 from app.core.security import hash_password
-from app.models import Device, DeviceCommand, User
+from app.models import Device, DeviceCommand, RefreshTokenSession, User
 from app.mqtt import MqttService
+from app.schemas.user import UserCreate
 
 logger = logging.getLogger(__name__)
 logging.basicConfig(
@@ -65,19 +66,51 @@ class WebSocketManager:
 
 
 def bootstrap_admin() -> None:
-    """Create the initial admin after Alembic has established the schema."""
+    """Create the configured admin, optionally replacing the existing one."""
     settings = get_settings()
     if settings.bootstrap_admin_email and settings.bootstrap_admin_password:
+        bootstrap_user = UserCreate(
+            email=settings.bootstrap_admin_email,
+            password=settings.bootstrap_admin_password,
+        )
         with SessionLocal() as db:
-            if not db.query(User).filter(User.email == settings.bootstrap_admin_email).first():
-                db.add(
-                    User(
-                        email=settings.bootstrap_admin_email,
-                        password_hash=hash_password(settings.bootstrap_admin_password),
-                        role="admin",
+            target_user = db.query(User).filter(User.email == bootstrap_user.email).first()
+            if target_user:
+                if target_user.role != "admin":
+                    raise RuntimeError(
+                        "BOOTSTRAP_ADMIN_EMAIL already belongs to a non-admin account"
                     )
+                return
+
+            existing_admin = db.query(User).filter(User.role == "admin").one_or_none()
+            if existing_admin:
+                if not settings.bootstrap_admin_replace_existing:
+                    logger.warning(
+                        "Bootstrap admin was not created because an admin already exists"
+                    )
+                    return
+
+                existing_admin.role = "user"
+                existing_admin.is_active = False
+                existing_admin.token_version += 1
+                db.flush()
+                db.query(RefreshTokenSession).filter(
+                    RefreshTokenSession.user_id == existing_admin.id,
+                    RefreshTokenSession.revoked_at.is_(None),
+                ).update(
+                    {RefreshTokenSession.revoked_at: datetime.now(UTC)},
+                    synchronize_session=False,
                 )
-                db.commit()
+
+            db.add(
+                User(
+                    email=str(bootstrap_user.email),
+                    password_hash=hash_password(bootstrap_user.password),
+                    role="admin",
+                    is_active=True,
+                )
+            )
+            db.commit()
 
 
 def mark_stale_devices_offline(timeout_seconds: int) -> list[dict[str, object]]:

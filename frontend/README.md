@@ -48,7 +48,8 @@ npm run dev
 Mở `http://localhost:5173`. FastAPI phải chạy ở `http://localhost:8000`.
 Backend cho phép CORS từ Vite dev server (`localhost`/`127.0.0.1:5173`) và
 Vite đọc `VITE_API_BASE_URL`/`VITE_WS_BASE_URL` từ `.env` trong thư mục này.
-Để đổi URL, sao chép `.env.example` thành `.env` rồi chỉnh giá trị phù hợp.
+URL backend không chỉnh trực tiếp trên màn hình đăng nhập; để đổi URL, sao chép
+`.env.example` thành `.env` rồi chỉnh giá trị phù hợp trước khi chạy/build frontend.
 Không đặt token hoặc mật khẩu trong biến Vite; các biến `VITE_*` được đưa vào
 bundle trình duyệt.
 

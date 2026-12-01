@@ -85,6 +85,7 @@ class Settings(BaseSettings):
     # --- Bootstrap admin ---
     bootstrap_admin_email: str = ""
     bootstrap_admin_password: str = ""
+    bootstrap_admin_replace_existing: bool = False
     device_offline_timeout_seconds: int = Field(default=60, gt=0)
     command_timeout_seconds: int = Field(default=15, gt=0, le=300)
 

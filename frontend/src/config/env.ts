@@ -4,8 +4,6 @@ export interface AppConfig {
   wsPingIntervalMs: number;
 }
 
-const RUNTIME_API_URL_KEY = 'nocturne_runtime_api_base_url';
-
 export function normalizeBaseUrl(url: string): string {
   return url.trim().replace(/\/+$/, '');
 }
@@ -40,19 +38,10 @@ function getViteEnv(key: string): string | undefined {
 }
 
 export function getAppConfig(): AppConfig {
-  let storedRuntimeUrl: string | null = null;
-  try {
-    if (typeof sessionStorage !== 'undefined') {
-      storedRuntimeUrl = sessionStorage.getItem(RUNTIME_API_URL_KEY);
-    }
-  } catch {
-    storedRuntimeUrl = null;
-  }
-
   const envApiUrl = getViteEnv('VITE_API_BASE_URL') || 'http://localhost:8000';
-  const apiBaseUrl = normalizeBaseUrl(storedRuntimeUrl || envApiUrl);
+  const apiBaseUrl = normalizeBaseUrl(envApiUrl);
   const envWsUrl = getViteEnv('VITE_WS_BASE_URL');
-  const wsBaseUrl = deriveWsBaseUrl(apiBaseUrl, storedRuntimeUrl ? undefined : envWsUrl);
+  const wsBaseUrl = deriveWsBaseUrl(apiBaseUrl, envWsUrl);
 
   const rawPing = Number(getViteEnv('VITE_WS_PING_INTERVAL_MS') || '25000');
   const wsPingIntervalMs = Number.isFinite(rawPing) && rawPing >= 1000 ? rawPing : 25000;
@@ -62,16 +51,4 @@ export function getAppConfig(): AppConfig {
     wsBaseUrl,
     wsPingIntervalMs,
   };
-}
-
-export function setRuntimeApiBaseUrl(url: string): AppConfig {
-  const cleaned = normalizeBaseUrl(url || 'http://localhost:8000');
-  try {
-    if (typeof sessionStorage !== 'undefined') {
-      sessionStorage.setItem(RUNTIME_API_URL_KEY, cleaned);
-    }
-  } catch {
-    // ignore storage restrictions
-  }
-  return getAppConfig();
 }

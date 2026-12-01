@@ -1178,6 +1178,13 @@ html, body {
   margin-bottom: 6px;
 }
 
+.form-hint {
+  margin: 6px 0 0;
+  color: var(--text-muted);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
 .form-input, .form-select {
   width: 100%;
   background: rgba(12, 14, 18, 0.8);
