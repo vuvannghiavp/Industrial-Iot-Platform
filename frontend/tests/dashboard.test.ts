@@ -529,6 +529,55 @@ test('5a. Phiên đăng nhập giữ nguyên thời điểm bắt đầu sau ref
   assert.equal(tokenStore.getSessionStartedAt(), null);
 });
 
+test('5b. Theo dõi phiên còn hiệu lực dùng timer với global context', () => {
+  const tokenStore = new TokenStore(new MemoryStorage());
+  tokenStore.setTokens({
+    access_token: 'active-session-token',
+    refresh_token: 'active-session-refresh-token',
+    token_type: 'bearer',
+  });
+  const originalSetTimeout = globalThis.setTimeout;
+  const originalClearTimeout = globalThis.clearTimeout;
+  const fakeTimer = {} as ReturnType<typeof setTimeout>;
+  let scheduled = false;
+  let cleared = false;
+
+  globalThis.setTimeout = function (
+    this: unknown,
+    ..._args: Parameters<typeof setTimeout>
+  ): ReturnType<typeof setTimeout> {
+    assert.equal(this, globalThis);
+    scheduled = true;
+    return fakeTimer;
+  } as typeof setTimeout;
+  globalThis.clearTimeout = function (
+    this: unknown,
+    handle: ReturnType<typeof setTimeout>
+  ): void {
+    assert.equal(this, globalThis);
+    assert.equal(handle, fakeTimer);
+    cleared = true;
+  } as typeof clearTimeout;
+
+  try {
+    const startedAt = tokenStore.getSessionStartedAt();
+    assert.ok(startedAt);
+    const monitor = new SessionExpiryMonitor(tokenStore, () => undefined, {
+      maxAgeMs: 60_000,
+      now: () => startedAt + 1,
+    });
+
+    monitor.start();
+    monitor.stop();
+  } finally {
+    globalThis.setTimeout = originalSetTimeout;
+    globalThis.clearTimeout = originalClearTimeout;
+  }
+
+  assert.equal(scheduled, true);
+  assert.equal(cleared, true);
+});
+
 test('6. Đổi chế độ đèn gửi đúng API và chỉ đổi trạng thái UI sau HTTP 202', async () => {
   const tokenStore = new TokenStore(new MemoryStorage());
   tokenStore.setTokens({

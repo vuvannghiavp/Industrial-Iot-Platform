@@ -5,15 +5,15 @@ export const MAX_SESSION_AGE_MS = 30 * 60 * 1000;
 export interface SessionExpiryOptions {
   maxAgeMs?: number;
   now?: () => number;
-  setTimeoutFn?: typeof setTimeout;
-  clearTimeoutFn?: typeof clearTimeout;
+  setTimeoutFn?: (handler: () => void, timeout: number) => ReturnType<typeof setTimeout>;
+  clearTimeoutFn?: (handle: ReturnType<typeof setTimeout>) => void;
 }
 
 export class SessionExpiryMonitor {
   private readonly maxAgeMs: number;
   private readonly now: () => number;
-  private readonly setTimeoutFn: typeof setTimeout;
-  private readonly clearTimeoutFn: typeof clearTimeout;
+  private readonly setTimeoutFn: NonNullable<SessionExpiryOptions['setTimeoutFn']>;
+  private readonly clearTimeoutFn: NonNullable<SessionExpiryOptions['clearTimeoutFn']>;
   private timer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(
@@ -23,8 +23,12 @@ export class SessionExpiryMonitor {
   ) {
     this.maxAgeMs = options.maxAgeMs ?? MAX_SESSION_AGE_MS;
     this.now = options.now ?? Date.now;
-    this.setTimeoutFn = options.setTimeoutFn ?? setTimeout;
-    this.clearTimeoutFn = options.clearTimeoutFn ?? clearTimeout;
+    this.setTimeoutFn =
+      options.setTimeoutFn ??
+      ((handler, timeout) => globalThis.setTimeout(handler, timeout));
+    this.clearTimeoutFn =
+      options.clearTimeoutFn ??
+      ((handle) => globalThis.clearTimeout(handle));
   }
 
   public start(): void {
