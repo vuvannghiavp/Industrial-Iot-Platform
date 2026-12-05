@@ -195,6 +195,12 @@ export class DashboardStore {
 
     this.wsClient.setCallbacks({
       onStatusChange: (wsStatus, wsMeta) => {
+        if (wsStatus === 'auth_failed') {
+          this.handleSessionExpired(
+            wsMeta.disconnectReason || 'Phiên đăng nhập không hợp lệ. Vui lòng đăng nhập lại.'
+          );
+          return;
+        }
         this.patchState({ wsStatus, wsMeta });
       },
       onTelemetry: (payload) => {
@@ -254,8 +260,8 @@ export class DashboardStore {
    */
   public handleSessionExpired(reason: string): void {
     this.stopSimulationLoop();
-    this.wsClient.disconnect();
     this.tokenStore.clearTokens();
+    this.wsClient.disconnect();
     this.patchState({
       isAuthenticated: false,
       user: null,
@@ -1016,8 +1022,8 @@ export class DashboardStore {
    */
   public logout(): void {
     this.stopSimulationLoop();
-    this.wsClient.disconnect();
     this.tokenStore.clearTokens();
+    this.wsClient.disconnect();
 
     this.patchState({
       mode: 'live',

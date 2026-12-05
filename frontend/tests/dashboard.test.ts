@@ -529,7 +529,83 @@ test('5a. Phiên đăng nhập giữ nguyên thời điểm bắt đầu sau ref
   assert.equal(tokenStore.getSessionStartedAt(), null);
 });
 
-test('5b. Theo dõi phiên còn hiệu lực dùng timer với global context', () => {
+test('5b. Phiên hết hạn chuyển về đăng nhập mà không lặp đệ quy qua WebSocket', () => {
+  const tokenStore = new TokenStore(new MemoryStorage());
+  tokenStore.setTokens({
+    access_token: 'expired-session-token',
+    refresh_token: 'expired-session-refresh-token',
+    token_type: 'bearer',
+  });
+  const sessionStartedAt = tokenStore.getSessionStartedAt();
+  assert.ok(sessionStartedAt);
+
+  const apiClient = new SmartHomeApiClient({
+    baseUrl: 'http://localhost:8000',
+    tokenStore,
+    fetchImpl: async () => jsonResponse(200, []),
+  });
+  const wsClient = new TelemetryWebSocketClient({
+    wsBaseUrl: 'ws://localhost:8000',
+    tokenStore,
+    pingIntervalMs: 5000,
+    wsFactory: (url, protocols) => new MockWebSocket(url, protocols),
+  });
+  const store = new DashboardStore(tokenStore, apiClient, wsClient);
+  const monitor = new SessionExpiryMonitor(
+    tokenStore,
+    (reason) => store.handleSessionExpired(reason),
+    {
+      maxAgeMs: 1,
+      now: () => sessionStartedAt + 1,
+    }
+  );
+  store.subscribe((state) => {
+    if (state.isAuthenticated && state.mode === 'live') {
+      monitor.start();
+    } else {
+      monitor.stop();
+    }
+  });
+
+  assert.doesNotThrow(() => monitor.start());
+  assert.equal(tokenStore.hasTokens(), false);
+  assert.equal(store.getState().isAuthenticated, false);
+  assert.match(String(store.getState().sessionExpiredNotice), /30 phút/);
+});
+
+test('5c. WebSocket từ chối JWT sẽ xóa phiên và yêu cầu đăng nhập lại', () => {
+  const tokenStore = new TokenStore(new MemoryStorage());
+  tokenStore.setTokens({
+    access_token: 'rejected-session-token',
+    refresh_token: 'rejected-session-refresh-token',
+    token_type: 'bearer',
+  });
+  const apiClient = new SmartHomeApiClient({
+    baseUrl: 'http://localhost:8000',
+    tokenStore,
+    fetchImpl: async () => jsonResponse(200, []),
+  });
+  const socket = new MockWebSocket('ws://localhost:8000/ws/telemetry', [
+    'bearer',
+    'rejected-session-token',
+  ]);
+  const wsClient = new TelemetryWebSocketClient({
+    wsBaseUrl: 'ws://localhost:8000',
+    tokenStore,
+    pingIntervalMs: 5000,
+    wsFactory: () => socket,
+  });
+  const store = new DashboardStore(tokenStore, apiClient, wsClient);
+
+  wsClient.connect();
+  socket.closeServerSide(1008, 'Unauthorized');
+
+  assert.equal(tokenStore.hasTokens(), false);
+  assert.equal(store.getState().isAuthenticated, false);
+  assert.match(String(store.getState().sessionExpiredNotice), /Token hết hạn hoặc không hợp lệ/);
+});
+
+test('5d. Theo dõi phiên còn hiệu lực dùng timer với global context', () => {
   const tokenStore = new TokenStore(new MemoryStorage());
   tokenStore.setTokens({
     access_token: 'active-session-token',
