@@ -78,12 +78,17 @@ in plaintext.
 For example, create the password file using `mosquitto_passwd -c` for the
 first user and `mosquitto_passwd` for each additional user. Do not commit the
 generated password file or real credentials. The main configuration expects
-the ACL at `/etc/mosquitto/acl`; install `mosquitto.acl` at that path. Add a
-`user <USER_ID>` section for every owner that needs a local-broker permission;
-the aggregate telemetry permission must use the same numeric ID as the
-gateway's `USER_ID`. The `%u` ACL patterns scope home topics to that same
-owner ID. The checked-in `user 1` entry matches the workspace's example
-gateway configuration; update it if the deployed backend user ID differs.
+the ACL at `/etc/mosquitto/acl`; install `mosquitto.acl` at that path. The
+global `pattern` ACL entries apply to authenticated users and replace
+`%u` with each MQTT username, so they scope `home/v1` topics to that owner
+without a separate ACL entry per owner. With the checked-in read pattern, an
+owner can subscribe to `home/v1/<USER_ID>/+/+/#`; the write patterns allow
+publishing only to that owner's telemetry, state, and availability topics.
+Add a `user <USER_ID>` section when an owner also needs the legacy aggregate
+telemetry permission; that permission must use the same numeric ID as the
+gateway's `USER_ID`. The checked-in `user 1` entry matches the workspace's
+example gateway configuration; update its legacy aggregate rule if the
+deployed backend user ID differs.
 
 Set `USER_ID` and `LOCAL_MQTT_PASSWORD` in the gateway process environment.
 For Node-RED cloud commands and the legacy aggregate rule, set
@@ -96,7 +101,7 @@ configuration node; Node-RED stores credentials separately from `flows.json`.
 
 In ESP-IDF `menuconfig`, set `HOME_USER_ID` to the backend account's numeric
 ID, `HOME_ROOM_ID` to the room containing this MCU, and `HOME_DEVICE_ID` to
-the unique MCU name. Then set `HOME_MQTT_BROKER_URI` to
+a unique valid topic segment for this MCU. Then set `HOME_MQTT_BROKER_URI` to
 `mqtt://<PI_LAN_IP>:1883` and enter the owner's Mosquitto password in
 `HOME_MQTT_PASSWORD`. ESP32 connects to the Pi over plain MQTT without TLS
 or client certificates, using `HOME_USER_ID` as its MQTT username and the
@@ -128,6 +133,29 @@ accepts the ESP32-compatible
 then translates that command to holding register 4. `command/fan` and
 `command/light` use the `action`/`target` schema. Light-mode commands are
 ESP32-only; the API rejects them for STM32 devices.
+
+### ESP32 local MQTT verification
+
+The ESP32 connects directly to the Pi's local Mosquitto listener using
+MQTT/TCP at `mqtt://<PI_LAN_IP>:1883`, with TLS disabled and authentication
+required. Set `HOME_USER_ID` to the numeric owner ID; it is both the MQTT
+username and the owner segment in the topic. `HOME_ROOM_ID`, `HOME_DEVICE_ID`,
+and sensor IDs must be valid lowercase topic segments (letters, digits, and
+hyphens). The generated `sdkconfig` contains local credentials and must not be
+committed.
+
+For MQTTX, connect to the Pi on port `1883` with MQTT username
+`<USER_ID>` and its local broker password, then subscribe to
+`home/v1/<USER_ID>/+/+/#`. The `pattern read` ACL grants access only to topics
+whose owner segment matches that username. Telemetry uses QoS 0 and is not
+retained, so a new subscriber sees only subsequent readings. Temperature,
+humidity, and illuminance are published about every three seconds; occupancy
+is published when motion state changes.
+
+In the current development `main.c`, temperature, humidity, illuminance, and
+motion inputs are simulated for testing. Replace the simulated inputs with
+hardware sensor readings before treating these values as physical
+measurements.
 
 Cloud commands routed by Node-RED retain their 32-character hexadecimal
 `command_id`. After applying a fan, light, or light-mode command, the ESP32

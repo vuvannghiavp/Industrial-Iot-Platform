@@ -7,17 +7,22 @@ khoản hợp lệ cùng xem được trạng thái nhà và điều khiển qu�
 ## 1. Thành phần và đường đi dữ liệu
 
 ```text
-ESP32 / STM32 --MQTT hoặc Modbus--> Raspberry Pi gateway --MQTTS--> VPS Mosquitto <--> FastAPI
-                                                                                         ^
-                                                                                         |
-                                                                            Frontend --REST/WebSocket
+ESP32 --MQTT/TCP--> Pi Mosquitto --MQTTS bridge--> VPS Mosquitto <--> FastAPI
+STM32 --Modbus RTU--> Pi gateway --MQTT---------> Pi Mosquitto
+Frontend --REST/WebSocket-------------------------------> FastAPI
 ```
 
 - `Device_Esp32/`, `Device_Stm32/`: firmware của thiết bị.
-- `gateway-pi/`: đọc Modbus, thực thi lệnh relay và phát telemetry MQTT.
+- `gateway-pi/`: gateway Modbus RTU cho STM32 và cấu hình Mosquitto local/bridge.
 - `node-red/`: các luật tự động hiện có, ví dụ bật/tắt quạt theo nhiệt độ.
 - `backend-fastapi/`: đăng nhập, API, database, MQTT broker và WebSocket.
 - `frontend/`: dashboard trình duyệt.
+
+ESP32 kết nối trực tiếp tới Mosquitto nội bộ trên Pi; không đi qua tiến trình
+gateway Modbus. Pi bridge các topic local lên VPS. Topic ESP32 có dạng
+`home/v1/<USER_ID>/<ROOM_ID>/<DEVICE_ID>/...`; `USER_ID` cũng là MQTT username.
+Hướng dẫn cấu hình, topic và kiểm tra MQTT nằm trong
+[Raspberry Pi gateway README](gateway-pi/README.md).
 
 Khi người dùng bấm bật quạt/đèn, lệnh đi theo đường:
 

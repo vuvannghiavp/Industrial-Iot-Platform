@@ -1,6 +1,7 @@
 # User IDs are MQTT usernames. These rules only allow each user to access
 # topics whose owner segment matches its own username.
 pattern read home/v1/%u/+/+/command/#
+pattern read home/v1/%u/+/+/#
 pattern write home/v1/%u/+/+/telemetry/#
 pattern write home/v1/%u/+/+/state/#
 pattern write home/v1/%u/+/+/availability
