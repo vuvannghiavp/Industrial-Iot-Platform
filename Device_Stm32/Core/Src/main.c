@@ -68,6 +68,7 @@ typedef struct
   uint16_t humidity_tenths;
   float lux;
   uint8_t motion_detected;
+  uint8_t motion_sensor_ready;
   uint8_t led_on;
   uint8_t fan_on;
   uint8_t sensor_status;
@@ -473,7 +474,8 @@ static uint16_t Modbus_GetHoldingRegister(uint16_t address)
     case 6U:
       return (uint16_t)(device_state.sensor_status |
                         (modbus_tx_error << 2U) |
-                        (uart_rx_error << 3U));
+                        (uart_rx_error << 3U) |
+                        (device_state.motion_sensor_ready << 4U));
     default:
       return 0U;
   }
@@ -506,9 +508,13 @@ static void Device_ReadSensors(void)
     {
       temperature = (int16_t)-temperature;
     }
-    device_state.temperature_tenths = temperature;
-    device_state.humidity_tenths = humidity_raw;
-    status |= 0x0001U;
+    if ((temperature >= -400) && (temperature <= 800) &&
+        (humidity_raw <= 1000U))
+    {
+      device_state.temperature_tenths = temperature;
+      device_state.humidity_tenths = humidity_raw;
+      status |= 0x0001U;
+    }
   }
 
   if (bh1750_initialized == 0U)
@@ -544,6 +550,7 @@ static void Device_UpdateMotion(uint32_t now)
   {
     return;
   }
+  device_state.motion_sensor_ready = 1U;
 
   if (HAL_GPIO_ReadPin(HC_SR522_GPIO_Port, HC_SR522_Pin) == GPIO_PIN_SET)
   {

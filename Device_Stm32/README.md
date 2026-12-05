@@ -55,6 +55,7 @@ Status register bits:
 | 1 | Most recent BH1750 read succeeded |
 | 2 | A Modbus response transmission has failed since boot |
 | 3 | A UART receive/restart error has occurred since boot |
+| 4 | Motion input startup delay has elapsed; this is not an electrical self-test |
 
 Invalid register addresses return Modbus exception `0x02`; invalid values or
 quantities return `0x03`; unsupported function codes return `0x01`. A bad CRC or
@@ -65,8 +66,11 @@ request for a different slave address is ignored.
 - DHT22 temperature/humidity and BH1750 illuminance are sampled every 3 seconds.
 - Motion input is polled every 100 ms after a 3-second sensor startup period.
   A high input stable for 300 ms marks occupancy. Occupancy clears after the
-  sensor's 5-second hold plus the ESP32 logic's 39-second off delay (about
+  sensor's 5-second hold plus the STM32 logic's 39-second off delay (about
   44 seconds after the last high sample).
+- DHT22 readings are accepted only after checksum validation and range checks
+  for -40.0 to 80.0 °C and 0 to 100.0 %RH. Failed readings leave the last
+  value in memory but clear its status bit; consumers must honor that bit.
 - The separate PB1 indicator follows the occupancy state. The PA2 lamp remains
   under Modbus control and is not automatically changed by motion.
 - Sensor values retain their last successful reading if a later sample fails;

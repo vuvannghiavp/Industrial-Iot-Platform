@@ -42,8 +42,13 @@ credentials.
 The gateway reads STM32 holding registers through Modbus RTU (function 03):
 registers 0-3 contain temperature, humidity, illuminance, and motion; register
 4 contains light state and register 5 fan state. Temperature and humidity use a 0.1 scale.
-The UART is 9600 baud, 8E1. Actuator commands write registers 4-5 with
-function 06.
+Register 6 reports sensor-read status; the gateway omits temperature/humidity
+when the DHT22 status bit is clear and omits illuminance when the BH1750 status
+bit is clear, rather than averaging retained stale values. Motion is omitted
+until its startup delay has elapsed (status bit 4); the bit does not diagnose
+electrical sensor faults. The gateway uses the latest motion state in each
+batch instead of averaging it as an analog value. The UART is 9600 baud, 8E1.
+Actuator commands write registers 4-5 with function 06.
 Changed states and successful command writes are immediately queued to the
 same telemetry topic in the `actuators` object; regular sensor aggregates also
 include both current actuator states. A command is confirmed only when the

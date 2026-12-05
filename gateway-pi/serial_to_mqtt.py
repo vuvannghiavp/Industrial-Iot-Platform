@@ -56,6 +56,10 @@ REGISTER_MAP: dict[str, tuple[int, float]] = {
     "illuminance": (2, 1.0),
     "motion": (3, 1.0),
 }
+SENSOR_STATUS_REGISTER = 6
+SENSOR_STATUS_DHT22_OK = 1 << 0
+SENSOR_STATUS_BH1750_OK = 1 << 1
+SENSOR_STATUS_MOTION_READY = 1 << 4
 ACTUATOR_REGISTER_MAP = {"fan": 5, "light": 4}
 SENSOR_TOPIC_MAP = {
     "temperature": (
@@ -376,22 +380,52 @@ class GatewayCollector:
 
     def read_sample(self) -> dict[str, float] | None:
         response = self.modbus.read_holding_registers(
-            address=0, count=len(REGISTER_MAP), device_id=SLAVE_ID
+            address=0, count=SENSOR_STATUS_REGISTER + 1, device_id=SLAVE_ID
         )
         if response.isError():
             LOG.warning("Modbus read failed: %s", response)
             return None
-        if len(response.registers) != len(REGISTER_MAP):
-            LOG.warning("Modbus returned %s registers; expected %s", len(response.registers), len(REGISTER_MAP))
+        if len(response.registers) != SENSOR_STATUS_REGISTER + 1:
+            LOG.warning(
+                "Modbus returned %s registers; expected %s",
+                len(response.registers),
+                SENSOR_STATUS_REGISTER + 1,
+            )
             return None
 
+        status = response.registers[SENSOR_STATUS_REGISTER]
         sample: dict[str, float] = {}
         for sensor_type, (register, scale) in REGISTER_MAP.items():
+            if sensor_type in ("temperature", "humidity") and not (
+                status & SENSOR_STATUS_DHT22_OK
+            ):
+                continue
+            if sensor_type == "illuminance" and not (
+                status & SENSOR_STATUS_BH1750_OK
+            ):
+                continue
+            if sensor_type == "motion" and not (
+                status & SENSOR_STATUS_MOTION_READY
+            ):
+                continue
             raw = response.registers[register]
             if sensor_type == "temperature" and raw >= 0x8000:
                 raw -= 0x10000
             sample[sensor_type] = raw * scale
-        return sample
+
+        invalid_sensors = []
+        if not (status & SENSOR_STATUS_DHT22_OK):
+            invalid_sensors.extend(("temperature", "humidity"))
+        if not (status & SENSOR_STATUS_BH1750_OK):
+            invalid_sensors.append("illuminance")
+        if not (status & SENSOR_STATUS_MOTION_READY):
+            invalid_sensors.append("motion (startup)")
+        if invalid_sensors:
+            LOG.warning(
+                "Skipping invalid STM32 sensor readings: %s",
+                ", ".join(invalid_sensors),
+            )
+        return sample or None
 
     def read_actuator_states(self) -> dict[str, bool] | None:
         register_start = min(ACTUATOR_REGISTER_MAP.values())
@@ -480,7 +514,11 @@ class GatewayCollector:
             for sensor_type, value in sample.items():
                 buckets[sensor_type].append(value)
         averages = {
-            key: round(statistics.fmean(values), 2)
+            key: (
+                round(values[-1])
+                if key == "motion"
+                else round(statistics.fmean(values), 2)
+            )
             for key, values in buckets.items()
         }
         payload = {
@@ -503,7 +541,7 @@ class GatewayCollector:
                 "unit": unit,
                 "timestamp": payload["timestamp"],
                 "quality": "good",
-                "sample_count": len(self.samples),
+                "sample_count": len(buckets[sensor_type]),
             }
             local_messages.append(
                 (local_topic, json.dumps(local_payload, separators=(",", ":")))

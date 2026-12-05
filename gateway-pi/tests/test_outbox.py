@@ -73,10 +73,16 @@ class FakeModbusResponse:
 
 
 class FakeModbus:
-    def __init__(self, *, ignore_writes: bool = False) -> None:
+    def __init__(
+        self,
+        *,
+        ignore_writes: bool = False,
+        sensor_status: int = 0x13,
+    ) -> None:
         self.writes: list[tuple[int, int]] = []
         self.actuators = {4: 1, 5: 0}
         self.ignore_writes = ignore_writes
+        self.sensor_status = sensor_status
 
     def read_holding_registers(
         self,
@@ -86,8 +92,10 @@ class FakeModbus:
         device_id: int,
     ) -> FakeModbusResponse:
         assert device_id == 1
-        if address == 0 and count == 4:
-            return FakeModbusResponse([0xFFF6, 650, 123, 1])
+        if address == 0 and count == 7:
+            return FakeModbusResponse(
+                [0xFFF6, 650, 123, 1, 1, 0, self.sensor_status]
+            )
         if address == 4 and count == 2:
             return FakeModbusResponse([self.actuators[4], self.actuators[5]])
         raise AssertionError(f"Unexpected register read: {address=}, {count=}")
@@ -118,6 +126,73 @@ def test_gateway_reads_stm32_holding_registers() -> None:
         "motion": 1.0,
     }
     assert collector.read_actuator_states() == {"fan": False, "light": True}
+
+
+def test_gateway_omits_sensor_values_when_stm32_reports_sensor_errors() -> None:
+    gateway_module = load_gateway_module()
+    collector = object.__new__(gateway_module.GatewayCollector)
+    collector.modbus = FakeModbus(sensor_status=0x12)
+
+    assert collector.read_sample() == {
+        "illuminance": 123.0,
+        "motion": 1.0,
+    }
+
+
+def test_gateway_omits_uninitialized_sensor_values() -> None:
+    gateway_module = load_gateway_module()
+    collector = object.__new__(gateway_module.GatewayCollector)
+    collector.modbus = FakeModbus(sensor_status=0x00)
+
+    assert collector.read_sample() is None
+
+
+def test_gateway_omits_motion_until_stm32_startup_is_complete() -> None:
+    gateway_module = load_gateway_module()
+    collector = object.__new__(gateway_module.GatewayCollector)
+    collector.modbus = FakeModbus(sensor_status=0x03)
+
+    assert collector.read_sample() == {
+        "temperature": -1.0,
+        "humidity": 65.0,
+        "illuminance": 123.0,
+    }
+
+
+def test_gateway_uses_latest_motion_and_valid_sensor_sample_counts() -> None:
+    gateway_module = load_gateway_module()
+    collector = object.__new__(gateway_module.GatewayCollector)
+    collector.samples = [
+        {"temperature": 20.0, "motion": 1.0},
+        {"motion": 0.0},
+        {"temperature": 24.0, "motion": 0.0},
+    ]
+    collector.actuator_states = {}
+
+    class CapturingOutbox:
+        def enqueue_batch(self, topic, payload, *, extra_messages):
+            self.topic = topic
+            self.payload = json.loads(payload)
+            self.messages = [
+                (topic, json.loads(message))
+                for topic, message in extra_messages
+            ]
+
+    collector.outbox = CapturingOutbox()
+
+    collector.publish_average()
+
+    assert collector.outbox.payload["values"] == {
+        "temperature": 22.0,
+        "motion": 0,
+    }
+    local_messages = {
+        topic.rsplit("/", 1)[-1]: payload
+        for topic, payload in collector.outbox.messages
+    }
+    assert local_messages["temperature"]["sample_count"] == 2
+    assert local_messages["occupancy"]["sample_count"] == 3
+    assert local_messages["occupancy"]["value"] is False
 
 
 def test_gateway_accepts_esp_light_control_topic_as_modbus_register_command(
